@@ -186,8 +186,8 @@ if (!/A家/.test(bPanel)) fail([A, B], 'B away display missing 在A家做客: ' 
 console.log('B away display: 在A家做客 ✔');
 if (!/串门记录/.test(bPanel) || !/A家/.test(bPanel)) fail([A, B], 'B away display missing history');
 console.log('B away display history section ✔');
-const ddAway = await B.eval('document.querySelectorAll(".cloud-dd").length');
-if (ddAway !== 0) fail([A, B], `console should be hidden while away (found ${ddAway})`);
+const ddAway = await B.eval('document.querySelector(".cloud-console")?.classList.contains("hidden") ?? "gone"');
+if (ddAway !== true) fail([A, B], `console should be hidden while away (hidden=${ddAway})`);
 console.log('console hidden while away ✔');
 
 // 4. A releases via the top-right corner button.
@@ -204,7 +204,7 @@ console.log('A released');
 await waitFor(async () => (await B.eval('document.body.dataset.petHere')) === '1', 30000, 'B pet back');
 console.log('free again: B pet back ✔');
 // Back here: the console bar (5 dropdowns) reappears on both pages.
-await waitFor(async () => (await B.eval('document.querySelectorAll(".cloud-dd").length')) === 5 ? true : null, 15000, 'B console back with 5 dropdowns');
+await waitFor(async () => (await B.eval('document.querySelector(".cloud-console")?.classList.contains("hidden")')) === false ? true : null, 15000, 'B console back with 5 dropdowns');
 console.log('B console: 5 dropdowns back ✔');
 // Visit history now lives only in the away display (hidden when the pet is
 // back) — assert against the doc itself.

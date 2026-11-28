@@ -420,12 +420,17 @@ body.grabbing {
   justify-content: center;
 }
 
-/* Console (pet here): five dropdown buttons in a row above the pet. */
+/* Console (pet here): five dropdown buttons stacked on the LEFT edge,
+ * vertically centered (老金: 左侧中间纵向排列). Dropdowns open to the right. */
 .cloud-console {
+  position: fixed;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  flex-direction: column;
   gap: 6px;
+  z-index: 30;
 }
 
 .cloud-dd {
@@ -433,7 +438,6 @@ body.grabbing {
   display: flex;
   flex-direction: column;
   align-items: center;
-  min-width: 58px;
 }
 
 .cloud-dd-btn {
@@ -461,10 +465,9 @@ body.grabbing {
 
 .cloud-dd-list {
   position: absolute;
-  top: calc(100% + 4px);
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(230px, 72vw);
+  top: 0;
+  left: calc(100% + 8px);
+  width: min(230px, 66vw);
   max-height: 46vh;
   overflow-y: auto;
   overscroll-behavior: contain;

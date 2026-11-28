@@ -4,9 +4,13 @@ AI 驱动的 3D 桌面宠物：VRM 模型 + Electron 透明窗口 + Three.js 渲
 
 - Gitee 仓库：<https://gitee.com/jsy96/live3d>
 - 云版入口：**`https://zc.leige.online/`**（Cloudflare Worker 前置 + 腾讯云 CloudBase 托管内容；备用直连 `https://ajmj-d2g1eishpbe7677fe-1301305388.tcloudbaseapp.com/pet/`——腾讯测试域名，浏览器首次访问会弹「风险提醒」确认页）
-- 当前版本：**v1.0.261129-1**（版本号唯一来源：`main/version.js`，显示于托盘菜单/tooltip 与 `?debug=1` 角标）
+- 当前版本：**v1.0.261129-2**（版本号唯一来源：`main/version.js`，显示于托盘菜单/tooltip 与 `?debug=1` 角标）
 
 ## 更新记录
+
+- **v1.0.261129-2**（2026-11-29，控制台改左侧竖排·老金反馈）
+  - 5 个下拉按钮（模型/Actions/Dances/Idle/Emotions）从顶部横向排列改为**屏幕左侧中间纵向排列**（fixed 左缘垂直居中），下拉列表改为**向右弹出**（left:100%），不再遮桌宠上方；顶部条只剩角落两钮（接回家/送回云之家）+ 在别人家时的去向卡片
+  - e2e 回归 zc 真址全绿（隐藏/恢复断言改为查 .cloud-console 的 hidden 类——display:none 的元素仍会被 querySelectorAll 数到，旧断言会误报）；测试脚本一次 sed 抢写坏行的乌龙已修
 
 - **v1.0.261129-1**（2026-11-29，扫码窗口加云版二维码·老金需求）
   - 扫码窗口（托盘打开）在原局域网/隧道大码下方新增**云版二维码小卡**——固定地址 `https://zc.leige.online/`，无需同一 Wi-Fi、电脑关机也能玩；局域网服务没开时该窗口也能弹出（云码不依赖服务）；窗口加高 560→760 并放开拉高

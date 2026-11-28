@@ -83,7 +83,10 @@ export function createCloudRoamUI({ models, animations, onPickModel, onPickAnima
   releaseBtn.title = '让桌宠回云之家，大家都能看到它';
   const center = el('div', 'cloud-center');
   bar.append(adoptBtn, center, releaseBtn);
-  document.body.append(bar);
+  // The 5-button console lives on the LEFT EDGE, vertically stacked
+  // (老金: 左侧中间纵向排列), separate from the top bar.
+  const consoleWrap = el('div', 'cloud-console hidden');
+  document.body.append(bar, consoleWrap);
 
   // --- adopt / release with the anti-double-fire cooldown ----------------
   let lastActionAt = 0;
@@ -150,8 +153,8 @@ export function createCloudRoamUI({ models, animations, onPickModel, onPickAnima
   }
 
   function buildConsole() {
-    center.replaceChildren();
-    const box = el('div', 'cloud-console');
+    consoleWrap.replaceChildren();
+    const box = consoleWrap;
     const anims = animations ?? [];
     const groups = { Actions: [], Dances: [], Idle: [], Emotions: [] };
     for (const a of anims) (groups[groupOf(a.path)] ?? groups.Emotions).push(a);
@@ -177,7 +180,6 @@ export function createCloudRoamUI({ models, animations, onPickModel, onPickAnima
     box.refresh = () => {
       for (const d of box.querySelectorAll('.cloud-dd')) d.refreshCur?.();
     };
-    center.append(box);
   }
 
   // --- away display: 在谁家 + 串门记录 + 在线的家 ------------------------
@@ -238,6 +240,8 @@ export function createCloudRoamUI({ models, animations, onPickModel, onPickAnima
     if (newMode !== mode) {
       mode = newMode;
       closeList();
+      center.replaceChildren();
+      consoleWrap.classList.toggle('hidden', away);
       if (away) buildAway(state);
       else buildConsole();
     } else if (away) {
