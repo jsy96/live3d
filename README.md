@@ -4,9 +4,13 @@ AI 驱动的 3D 桌面宠物：VRM 模型 + Electron 透明窗口 + Three.js 渲
 
 - Gitee 仓库：<https://gitee.com/jsy96/live3d>
 - 云版入口：**`https://zc.leige.online/`**（Cloudflare Worker 前置 + 腾讯云 CloudBase 托管内容；备用直连 `https://ajmj-d2g1eishpbe7677fe-1301305388.tcloudbaseapp.com/pet/`——腾讯测试域名，浏览器首次访问会弹「风险提醒」确认页）
-- 当前版本：**v1.0.261128-33**（版本号唯一来源：`main/version.js`，显示于托盘菜单/tooltip 与 `?debug=1` 角标）
+- 当前版本：**v1.0.261129-1**（版本号唯一来源：`main/version.js`，显示于托盘菜单/tooltip 与 `?debug=1` 角标）
 
 ## 更新记录
+
+- **v1.0.261129-1**（2026-11-29，扫码窗口加云版二维码·老金需求）
+  - 扫码窗口（托盘打开）在原局域网/隧道大码下方新增**云版二维码小卡**——固定地址 `https://zc.leige.online/`，无需同一 Wi-Fi、电脑关机也能玩；局域网服务没开时该窗口也能弹出（云码不依赖服务）；窗口加高 560→760 并放开拉高
+  - 便携包同步重打 `dist/ai-live3d-portable-v1.0.261129-1.zip`（183MB，355 条目，python 核验 lan.js 含云码逻辑）；make-portable.bat 出现过一次 Compress-Archive 假成功（打印 Done 但无文件），直接跑 PS 命令正常——后续遇到再查
 
 - **便携包瘦身（2026-11-28 晚）**：`make-portable.bat` 重排——src/ 只留 index.html+styles.css（.js 源码零打包，逻辑全在 bundle.js）、内部 README.md 换成给朋友的中文 USAGE.txt（assets/portable-usage.txt，bat 保持纯 ASCII——顺带修掉一个 UTF-8 em-dash 注释导致的 cmd 解析乱码）；v33 实测 183MB 压缩/355 条目/5 模型/126 动画，python zipfile 全量核验
 

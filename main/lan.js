@@ -421,7 +421,10 @@ function createLanServer(log, hooks = {}) {
 
   // --- QR window ------------------------------------------------------------
   // Small always-on-top card with a scannable QR of the phone URL; falls back
-  // to plain URL text when the qrcode package is unavailable.
+  // to plain URL text when the qrcode package is unavailable. Below it sits
+  // the FIXED cloud-page QR — unlike the LAN/tunnel codes it never changes
+  // and works without this PC being on.
+  const CLOUD_PAGE_URL = 'https://zc.leige.online/';
   async function buildQrHtml() {
     const primary = lanUrl();
     const all = urls();
@@ -432,23 +435,40 @@ function createLanServer(log, hooks = {}) {
     } else {
       qrCard = `<div class="card plain">${QRCodeLib ? 'No LAN IPv4 address found' : esc(primary ?? '')}</div>`;
     }
+    let cloudCard;
+    if (QRCodeLib) {
+      const svg = await QRCodeLib.toString(CLOUD_PAGE_URL, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
+      cloudCard = `<div class="card small">${svg}</div>`;
+    } else {
+      cloudCard = '';
+    }
     const others = all.slice(1);
     return `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Phone access</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'" />
 <style>
-body{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#1c2436;color:#e8ecf4;font-family:'Microsoft YaHei',system-ui,sans-serif}
+body{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#1c2436;color:#e8ecf4;font-family:'Microsoft YaHei',system-ui,sans-serif;overflow-y:auto}
 .card{background:#fff;border-radius:16px;padding:14px}
 .card svg{width:230px;height:230px;display:block}
+.card.small svg{width:130px;height:130px;display:block}
+.card.small{padding:10px;border-radius:12px}
 .card.plain{color:#1c2436;font:600 15px/1.6 Consolas,monospace;padding:22px 18px;max-width:250px;word-break:break-all}
 code{font:15px/1.5 Consolas,monospace;background:#2b3a55;padding:6px 12px;border-radius:8px}
+code.small{font:12px/1.4 Consolas,monospace}
 .hint{font-size:13px;color:#9fb0cc;text-align:center;line-height:1.8;max-width:290px;padding:0 10px}
 .alt{font-size:11px;color:#6c7d9c;text-align:center;line-height:1.7}
+.cloud-h{font-size:12px;color:#9fb0cc;text-align:center;margin-top:4px}
+.cloud-h b{color:#e8ecf4}
+.sep{width:82%;border-top:1px solid #2b3a55;margin-top:2px}
 </style></head><body>
 ${qrCard}
 <code>${esc(primary ?? 'LAN server not running')}</code>
 <div class="hint">Make sure the phone is on the same Wi-Fi as this PC,<br>then scan the code to open the pet in the phone browser.<br>For an app-like icon: browser menu &#8594; "Add to Home Screen".</div>
 ${others.length > 0 ? `<div class="alt">Other adapters:<br>${others.map((u) => esc(u)).join('<br>')}</div>` : ''}
+<div class="sep"></div>
+<div class="cloud-h"><b>云版二维码（固定地址）</b><br>无需同一 Wi-Fi、电脑关机也能玩，扫码或收藏链接</div>
+${cloudCard}
+<code class="small">${esc(CLOUD_PAGE_URL)}</code>
 </body></html>`;
   }
 
@@ -460,9 +480,9 @@ ${others.length > 0 ? `<div class="alt">Other adapters:<br>${others.map((u) => e
       }
       qrWin = new BrowserWindow({
         width: 340,
-        height: 560,
+        height: 760,
         useContentSize: true,
-        resizable: false,
+        resizable: true,
         maximizable: false,
         fullscreenable: false,
         title: 'AI Live3D - Phone access',
