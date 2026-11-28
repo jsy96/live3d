@@ -8,6 +8,8 @@ AI 驱动的 3D 桌面宠物：VRM 模型 + Electron 透明窗口 + Three.js 渲
 
 ## 更新记录
 
+- **便携包瘦身（2026-11-28 晚）**： 重排——src/ 只留 index.html+styles.css（.js 源码零打包，逻辑全在 bundle.js）、内部 README.md 换成给朋友的中文 USAGE.txt（assets/portable-usage.txt，bat 保持纯 ASCII——顺带修掉一个 UTF-8 em-dash 注释导致的 cmd 解析乱码）；v33 实测 183MB 压缩/355 条目/5 模型/126 动画，python zipfile 全量核验
+
 - **v1.0.261128-33**（2026-11-28，云页面 UI 重排·老金四条反馈）
   - **左上角/右上角常驻角落按钮**：左「🐾 接回家」（云之家自由态可用，被持有即禁用）/ 右「☁️ 送回云之家」（我持有才可用，其他状态禁用）——始终显示、带 2s 防抖冷却
   - **桌宠在别人家 → 常显去向**（无需任何点击）：顶部居中卡片「🐾 在「XX」家做客 · N 分钟」+ 串门记录 + 开着的家名单；桌宠回来自动切回控制台
@@ -350,10 +352,12 @@ cd /d/cc/codex/ai-live3d && ./start-pet.bat --play hello        # 单次播放�
 ### 打包发给别人（便携 zip）
 
 ```bash
-scripts/make-portable.bat    # 产出 dist/ai-live3d-portable-<版本>.zip（约 174MB）
+scripts/make-portable.bat    # 产出 dist/ai-live3d-portable-<版本>.zip（v33 实测 183MB 压缩 / 393MB 解压）
 ```
 
-对方**无需安装 Node.js**：解压后双击 `start-pet.bat` 即用（运行时只带 electron 二进制 + `qrcode`/`dijkstrajs`/`pngjs`/`ws` 四个纯 JS 包供扫码窗口与 WS 同步用，renderer 已是预构建单文件 bundle），CLI 遥控命令与手机扫码/同步/漫游功能同样可用。注意：公开分发前请确认 `models/`、`animations/` 内第三方素材的再分发许可。
+对方**无需安装 Node.js**：解压后双击 `start-pet.bat` 即用（运行时只带 electron 二进制 + `qrcode`/`dijkstrajs`/`pngjs`/`ws` 四个纯 JS 包供扫码窗口与 WS 同步用，renderer 已是预构建单文件 bundle），CLI 遥控命令与手机扫码/同步/漫游功能同样可用。
+
+**按老金要求瘦身（v33 起）**：`src/` 只打包运行必需的 `index.html` + `styles.css`（全部脚本逻辑都在 `dist/bundle.js`，.js 源码零打包）；内部 README.md 不进包，改为根目录 `USAGE.txt`（源文件 `assets/portable-usage.txt`，中文内容、bat 内纯 ASCII 不碰编码红线）。注意：公开分发前请确认 `models/`、`animations/` 内第三方素材的再分发许可。
 
 ## 开发
 
