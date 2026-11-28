@@ -8,7 +8,7 @@ AI 驱动的 3D 桌面宠物：VRM 模型 + Electron 透明窗口 + Three.js 渲
 
 ## 更新记录
 
-- **便携包瘦身（2026-11-28 晚）**： 重排——src/ 只留 index.html+styles.css（.js 源码零打包，逻辑全在 bundle.js）、内部 README.md 换成给朋友的中文 USAGE.txt（assets/portable-usage.txt，bat 保持纯 ASCII——顺带修掉一个 UTF-8 em-dash 注释导致的 cmd 解析乱码）；v33 实测 183MB 压缩/355 条目/5 模型/126 动画，python zipfile 全量核验
+- **便携包瘦身（2026-11-28 晚）**：`make-portable.bat` 重排——src/ 只留 index.html+styles.css（.js 源码零打包，逻辑全在 bundle.js）、内部 README.md 换成给朋友的中文 USAGE.txt（assets/portable-usage.txt，bat 保持纯 ASCII——顺带修掉一个 UTF-8 em-dash 注释导致的 cmd 解析乱码）；v33 实测 183MB 压缩/355 条目/5 模型/126 动画，python zipfile 全量核验
 
 - **v1.0.261128-33**（2026-11-28，云页面 UI 重排·老金四条反馈）
   - **左上角/右上角常驻角落按钮**：左「🐾 接回家」（云之家自由态可用，被持有即禁用）/ 右「☁️ 送回云之家」（我持有才可用，其他状态禁用）——始终显示、带 2s 防抖冷却
