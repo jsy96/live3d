@@ -308,28 +308,38 @@ async function main() {
     }
   });
 
-  // Phone console (web only): roam buttons + model/animation/facing picker.
-  // Picks apply locally FIRST (the page is a full standalone player — the
-  // friend can play with the PC offline) and relay to the desktop when the
-  // roaming link is up; the broadcast then converges every other device.
+  // Phone console (web only): picks apply locally FIRST (the page is a full
+  // standalone player — the friend can play with the PC offline) and relay
+  // upstream; the broadcast then converges every other device.
+  //   cloud page  → the cloud UI owns everything: corner adopt/release, the
+  //                 always-on top console (5 dropdowns) / away display.
+  //   LAN page    → the classic dock + sheet console (PC roam included).
   if (!platform.isDesktop) {
-    webPicker = createWebPicker({
-      models,
-      animations: [...animMap.values()],
-      onPickModel: (entry) => {
-        loadModel(entry);
-        platform.setModelRemote(entry.path.split(/[\\/]/).pop());
-      },
-      onPickAnimation: (entry) => {
-        loadAnimation(entry);
-        platform.setAnimationRemote(entry.path.split(/[\\/]/).pop());
-      },
-    });
+    const onPickModel = (entry) => {
+      loadModel(entry);
+      platform.setModelRemote(entry.path.split(/[\\/]/).pop());
+    };
+    const onPickAnimation = (entry) => {
+      loadAnimation(entry);
+      platform.setAnimationRemote(entry.path.split(/[\\/]/).pop());
+    };
+    if (window.__LIVE3D_CDN__?.envId) {
+      webPicker = createCloudRoamUI({
+        models,
+        animations: [...animMap.values()],
+        onPickModel,
+        onPickAnimation,
+      });
+    } else {
+      webPicker = createWebPicker({
+        models,
+        animations: [...animMap.values()],
+        onPickModel,
+        onPickAnimation,
+      });
+    }
     // The initial model/animation loaded above predate the picker's creation.
     webPicker.select({ model: currentModelName, animation: currentAnimName });
-    // Cloud roaming (CDN pages): first-open home-name prompt + the
-    // whereabouts panel (who hosts the pet now, history, waiting homes).
-    if (window.__LIVE3D_CDN__?.envId) createCloudRoamUI();
   }
 
   // Startup done: the main process can now deliver queued CLI commands.

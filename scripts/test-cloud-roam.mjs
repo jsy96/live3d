@@ -98,7 +98,6 @@ async function waitFor(fn, ms, label) {
   throw new Error(`timeout: ${label}`);
 }
 
-const ENSURE_PANEL = `(document.querySelector('.roam-sheet')?.classList.contains('hidden') ? document.querySelector('.web-fab').click() : 0), 'ok'`;
 
 const fail = async (browsers, msg) => {
   console.error('RESULT: FAIL —', msg);
@@ -148,37 +147,29 @@ console.log('A cloudSync.name:', await A.eval('window.__cloudSync?.name ?? "(non
 console.log('B cloudSync.name:', await B.eval('window.__cloudSync?.name ?? "(none)"'));
 console.log('B db ready:', await B.eval('window.__cloudSync?.db ? "yes" : "null"'));
 
-// 2. Presence: both homes visible on both pages (heartbeats ~20s; allow 45s).
-const homesOk = await waitFor(async () => {
+// 2. Presence: both homes listed (5s heartbeats; allow 30s).
+await waitFor(async () => {
   const t = await B.eval('document.body.dataset.roamHomesCount ?? "0"');
   return Number(t) >= 2 ? t : null;
-}, 50000, 'both homes listed').catch(() => null);
-if (homesOk === null) {
-  const panelText = await waitFor(async () => {
-    await B.eval(ENSURE_PANEL);
-    await sleep(300);
-    return await B.eval('document.querySelector(".roam-sheet")?.innerText ?? ""');
-  }, 50000, 'panel with both homes');
-  if (!/A家/.test(panelText) || !/B家/.test(panelText)) fail([A, B], 'homes missing in panel: ' + panelText.slice(0, 200));
-  console.log('presence ok (panel lists A家+B家)');
-} else {
-  console.log('presence ok (dataset count >= 2)');
-}
+}, 30000, 'both homes listed');
+console.log('presence ok (dataset count >= 2)');
 
 // Both pages show the free pet (a leftover holder from a previous run gets
 // auto-returned within ~15s: poll 10s + recheck 5s).
 await waitFor(async () => (await A.eval('document.body.dataset.petHere')) === '1', 60000, 'A free state after cleanup');
 await waitFor(async () => (await B.eval('document.body.dataset.petHere')) === '1', 60000, 'B free state after cleanup');
 console.log('free state: pet visible on both ✔');
+const ddFree = await A.eval('document.querySelectorAll(".cloud-dd").length');
+if (ddFree !== 5) fail([A, B], `console expected 5 dropdowns in free state, got ${ddFree}`);
+console.log('A console: 5 dropdowns visible ✔');
 
-// 3. A adopts.
-await A.eval(ENSURE_PANEL);
-await sleep(300);
+// 3. A adopts via the always-visible top-left corner button.
 const adoptRes = await A.eval(`(() => {
-  const btn = document.querySelector('.roam-act');
-  if (!btn) return 'no action button';
+  const btn = document.querySelector('.cloud-corner.left');
+  if (!btn) return 'no corner button';
+  if (btn.disabled) return 'disabled';
   btn.click();
-  return 'clicked: ' + btn.textContent;
+  return 'clicked';
 })()`);
 console.log('A adopt:', adoptRes);
 
@@ -186,36 +177,56 @@ await waitFor(async () => (await A.eval('document.body.dataset.petHere')) === '1
 const bAway = await waitFor(async () => (await B.eval('document.body.dataset.petHere')) === '0', 30000, 'B pet stowed');
 console.log('A holds; B pet stowed ✔');
 
-// B's panel should say 在「A家」做客 and have auto-opened.
-const bPanel = await B.eval('document.querySelector(".roam-sheet")?.innerText ?? ""');
-if (!/A家/.test(bPanel) || !/做客/.test(bPanel)) fail([A, B], 'B panel missing 在A家做客: ' + bPanel.slice(0, 300));
-console.log('B panel: 在A家做客 ✔');
-if (!/串门记录/.test(bPanel) || !/A家/.test(bPanel)) fail([A, B], 'B panel missing history');
-console.log('B panel history section ✔');
+// B's always-on away display should say 在「A家」做客 + history, no clicks.
+const bPanel = await waitFor(async () => {
+  const t = await B.eval('document.querySelector(".cloud-away")?.innerText ?? ""');
+  return /做客/.test(t) ? t : null;
+}, 15000, 'B away display');
+if (!/A家/.test(bPanel)) fail([A, B], 'B away display missing 在A家做客: ' + bPanel.slice(0, 300));
+console.log('B away display: 在A家做客 ✔');
+if (!/串门记录/.test(bPanel) || !/A家/.test(bPanel)) fail([A, B], 'B away display missing history');
+console.log('B away display history section ✔');
+const ddAway = await B.eval('document.querySelectorAll(".cloud-dd").length');
+if (ddAway !== 0) fail([A, B], `console should be hidden while away (found ${ddAway})`);
+console.log('console hidden while away ✔');
 
-// 4. A releases.
-await A.eval('document.querySelector(".roam-act") ? document.querySelector(".roam-act").click() : document.querySelector(".web-fab").click()');
-await sleep(400);
-const relPanel = await A.eval('document.querySelector(".roam-sheet")?.innerText ?? ""');
-if (!/送回云之家/.test(relPanel)) fail([A, B], 'A has no release button: ' + relPanel.slice(0, 200));
-// holder actions have a 2s cooldown (anti double-fire) — let it lapse
-await sleep(2500);
-await A.eval('document.querySelector(".roam-act").click()');
+// 4. A releases via the top-right corner button.
+await sleep(2500); // 2s anti-double-fire cooldown
+const relRes = await A.eval(`(() => {
+  const btn = document.querySelector('.cloud-corner.right');
+  if (!btn) return 'no release button';
+  if (btn.disabled) return 'disabled';
+  btn.click();
+  return 'clicked';
+})()`);
+if (relRes !== 'clicked') fail([A, B], 'A release button not clickable: ' + relRes);
 console.log('A released');
 await waitFor(async () => (await B.eval('document.body.dataset.petHere')) === '1', 30000, 'B pet back');
 console.log('free again: B pet back ✔');
-const bPanel2 = await B.eval('document.querySelector(".roam-sheet")?.innerText ?? ""');
-if (!/分钟/.test(bPanel2)) fail([A, B], 'history duration missing: ' + bPanel2.slice(0, 300));
+// Back here: the console bar (5 dropdowns) reappears on both pages.
+await waitFor(async () => (await B.eval('document.querySelectorAll(".cloud-dd").length')) === 5 ? true : null, 15000, 'B console back with 5 dropdowns');
+console.log('B console: 5 dropdowns back ✔');
+// Visit history now lives only in the away display (hidden when the pet is
+// back) — assert against the doc itself.
+const visitsJson = await waitFor(async () => {
+  const v = await B.eval('JSON.stringify((window.__cloudSync?.lastDoc?.visits ?? []).slice(-1)[0] ?? null)');
+  const o = v ? JSON.parse(v) : null;
+  return o && o.to && o.name === 'A家' ? v : null;
+}, 15000, 'closed A家 visit in doc');
+if (!visitsJson) fail([A, B], 'visit not closed');
 console.log('visit closed with duration ✔');
 
 let extra = '';
 if (AUTO_RETURN) {
-  // 5. A adopts again then dies; B auto-returns after the heartbeat TTL.
-  await A.eval(ENSURE_PANEL);
-  await sleep(300);
-  // holder actions have a 2s cooldown (anti double-fire) — let it lapse
-await sleep(2500);
-await A.eval('document.querySelector(".roam-act").click()');
+  // 5. A adopts again then dies; B auto-returns fast (tombstone + 12s TTL).
+  await sleep(2500);
+  const adopt2 = await A.eval(`(() => {
+    const btn = document.querySelector('.cloud-corner.left');
+    if (!btn || btn.disabled) return 'unavailable';
+    btn.click();
+    return 'clicked';
+  })()`);
+  if (adopt2 !== 'clicked') fail([A, B], '2nd adopt unavailable: ' + adopt2);
   await waitFor(async () => (await B.eval('document.body.dataset.petHere')) === '0', 30000, 'B stowed (2nd adopt)');
   console.log('A re-adopted; killing A browser...');
   A.proc.kill();

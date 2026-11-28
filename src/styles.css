@@ -329,7 +329,7 @@ body.grabbing {
   display: none !important;
 }
 
-/* --- cloud roaming UI (src/cloud-roam-ui.js) --------------------------- */
+/* --- cloud page UI (src/cloud-roam-ui.js) ------------------------------- */
 
 /* First-open prompt: centered card asking for the home name. */
 .roam-prompt {
@@ -376,62 +376,192 @@ body.grabbing {
   min-width: 140px;
 }
 
-/* Whereabouts sheet: a tad narrower than the console. */
-.roam-sheet {
-  width: min(320px, 86vw);
+/* Top bar: corner actions + the mode-dependent center zone. */
+.cloud-bar {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  left: 10px;
+  right: 10px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  z-index: 30;
+  pointer-events: none; /* children opt back in; the pet stays touchable */
 }
 
-.roam-body {
+.cloud-bar > * {
+  pointer-events: auto;
+}
+
+.cloud-corner {
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 999px;
+  background: rgba(43, 58, 85, 0.82);
+  color: #fff;
+  font-size: 13px;
+  padding: 9px 14px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cloud-corner:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.cloud-center {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+}
+
+/* Console (pet here): five dropdown buttons in a row above the pet. */
+.cloud-console {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.cloud-dd {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  min-width: 58px;
 }
 
-.roam-now {
-  padding: 10px 12px;
+.cloud-dd-btn {
+  border: 1px solid rgba(255, 255, 255, 0.4);
   border-radius: 10px;
-  background: rgba(91, 155, 213, 0.16);
-  outline: 1px solid rgba(91, 155, 213, 0.4);
+  background: rgba(43, 58, 85, 0.78);
+  color: #e8ecf4;
+  font-size: 12px;
+  padding: 7px 10px;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.cloud-dd-cur {
+  font-size: 10px;
+  color: #9fb0cc;
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 2px;
+  min-height: 12px; /* keeps the row aligned when empty */
+}
+
+.cloud-dd-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(230px, 72vw);
+  max-height: 46vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  background: rgba(22, 28, 44, 0.96);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+  z-index: 50;
+}
+
+.cloud-dd-item {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: #e8ecf4;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cloud-dd-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.cloud-dd-item.cur {
+  background: rgba(91, 155, 213, 0.25);
+  outline: 1px solid rgba(91, 155, 213, 0.7);
+}
+
+/* Away display (pet at another home): always-on whereabouts. */
+.cloud-away {
+  width: min(430px, 92vw);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  background: rgba(22, 28, 44, 0.92);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #e8ecf4;
+  font-size: 13px;
+  max-height: 62vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.cloud-away-now {
+  font-size: 14px;
+  font-weight: 600;
   line-height: 1.5;
 }
 
-.roam-act {
-  align-self: stretch;
+.cloud-away-h {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #9fb0cc;
 }
 
-.roam-visits {
+.cloud-away-visits {
   display: flex;
   flex-direction: column;
 }
 
-.roam-vrow {
+.cloud-vrow {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 6px 8px;
   border-radius: 8px;
 }
 
-.roam-vrow:nth-child(odd) {
+.cloud-vrow:nth-child(odd) {
   background: rgba(255, 255, 255, 0.04);
 }
 
-.roam-vname {
+.cloud-vname {
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.roam-vtime {
+.cloud-vtime {
   font-size: 11px;
   color: #9fb0cc;
   white-space: nowrap;
 }
 
-.roam-dim {
+.cloud-dim {
   color: #9fb0cc;
   font-size: 12px;
-  padding: 4px 2px;
+  padding: 2px;
 }
