@@ -183,14 +183,19 @@ export function createCloudRoamUI({ models, animations, onPickModel, onPickAnima
   }
 
   // --- away display: 在谁家 + 串门记录 + 在线的家 ------------------------
+  // Content goes inside an inner wrapper with margin:auto — the classic
+  // safe-centering pattern: centered when it fits, normally scrollable when
+  // it doesn't (plain justify-content:center CLIPS the top on short
+  // screens — seen on an Honor phone).
   function buildAway(state) {
     center.replaceChildren();
     const box = el('div', 'cloud-away');
+    const inner = el('div', 'cloud-away-inner');
     const mins = fmtDur(Date.now() - (state.holderSince ?? Date.now()));
     const offline = state.holderOnline ? '' : '（那家已关页面，桌宠马上回云之家）';
-    box.append(el('div', 'cloud-away-now', `🐾 在「${state.holderName ?? '某家'}」做客 · ${mins}${offline}`));
+    inner.append(el('div', 'cloud-away-now', `🐾 在「${state.holderName ?? '某家'}」做客 · ${mins}${offline}`));
 
-    box.append(el('div', 'cloud-away-h', '串门记录'));
+    inner.append(el('div', 'cloud-away-h', '串门记录'));
     const visits = [...state.visits].reverse().slice(0, 12);
     const vbox = el('div', 'cloud-away-visits');
     if (visits.length === 0) {
@@ -205,10 +210,10 @@ export function createCloudRoamUI({ models, animations, onPickModel, onPickAnima
         vbox.append(row);
       }
     }
-    box.append(vbox);
+    inner.append(vbox);
 
     const homes = state.homes ?? [];
-    box.append(el('div', 'cloud-away-h', `开着的家（${homes.length}）`));
+    inner.append(el('div', 'cloud-away-h', `开着的家（${homes.length}）`));
     const hbox = el('div', 'cloud-away-visits');
     for (const h of [...homes].sort((a, b) => (a.id === state.me ? -1 : b.id === state.me ? 1 : 0))) {
       const tag = h.id === state.holder ? '· 持有中' : h.id === state.me ? '· 你自己' : '· 等待中';
@@ -217,7 +222,8 @@ export function createCloudRoamUI({ models, animations, onPickModel, onPickAnima
       hbox.append(row);
     }
     if (homes.length === 0) hbox.append(el('div', 'cloud-dim', '刚打开，等几秒名单就到'));
-    box.append(hbox);
+    inner.append(hbox);
+    box.append(inner);
     center.append(box);
   }
 

@@ -4,9 +4,14 @@ AI 驱动的 3D 桌面宠物：VRM 模型 + Electron 透明窗口 + Three.js 渲
 
 - Gitee 仓库：<https://gitee.com/jsy96/live3d>
 - 云版入口：**`https://zc.leige.online/`**（Cloudflare Worker 前置 + 腾讯云 CloudBase 托管内容；备用直连 `https://ajmj-d2g1eishpbe7677fe-1301305388.tcloudbaseapp.com/pet/`——腾讯测试域名，浏览器首次访问会弹「风险提醒」确认页）
-- 当前版本：**v1.0.261129-4**（版本号唯一来源：`main/version.js`，显示于托盘菜单/tooltip 与 `?debug=1` 角标）
+- 当前版本：**v1.0.261129-5**（版本号唯一来源：`main/version.js`，显示于托盘菜单/tooltip 与 `?debug=1` 角标）
 
 ## 更新记录
+
+- **v1.0.261129-5**（2026-11-29，荣耀手机显示问题加固）
+  - **修复①（确定性 bug）**：去向背景显示的全屏 flex 居中 + overflow 组合在内容超高时**顶部被裁且滚不动**（串门记录多+屏幕矮即触发，荣耀手机实测复现路径）——内容改套 `.cloud-away-inner`（margin:auto 安全居中：矮时居中、高时正常滚动不裁切）
+  - **加固②**：全站 5 处 `inset:` 简写全部补 top/right/bottom/left 长属性（Chromium<87 的荣耀/华为自带浏览器、微信 QQ 老内核会整个忽略简写——`#stage` 塌掉=黑屏无桌宠）；`.cloud-away` 同步补
+  - 待确认：请荣耀手机用户回传截图（若还有问题，区分是布局乱=老内核其他特性缺失，还是仅顶部缺失=已修）；e2e 回归 zc 真址全绿
 
 - **v1.0.261129-4**（2026-11-29，去向显示去面板化·老金反馈）
   - 桌宠不在时，「在谁家做客 + 串门记录 + 开着的家」**直接铺在页面背景上**（无面板边框/底色/毛玻璃），居中显示在原本桌宠站的位置，带柔和文字投影保证可读；pointer-events 穿透不挡页面手势；e2e 回归 zc 真址全绿

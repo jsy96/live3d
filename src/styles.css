@@ -38,6 +38,10 @@ body.web::after {
 
 #stage {
   position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   inset: 0;
   width: 100%;
   height: 100%;
@@ -56,6 +60,10 @@ body.grabbing {
 
 #panel {
   position: fixed;
+  top: 30px;
+  right: 20px;
+  bottom: 20px;
+  left: 20px;
   inset: 30px 20px 20px;
   background: rgba(255, 255, 255, 0.94);
   border-radius: 16px;
@@ -166,6 +174,10 @@ body.grabbing {
 
 .web-backdrop {
   position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   inset: 0;
   background: rgba(0, 0, 0, 0.25);
   z-index: 35; /* above the dock (30), below the sheet (40) */
@@ -334,6 +346,10 @@ body.grabbing {
 /* First-open prompt: centered card asking for the home name. */
 .roam-prompt {
   position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   inset: 0;
   display: flex;
   flex-direction: column;
@@ -504,15 +520,18 @@ body.grabbing {
 
 /* Away display (pet at another home): plain text straight on the page
  * background — NO panel (老金): no border, no box, no blur. Centered where
- * the pet would stand. */
+ * the pet would stand. The inner wrapper uses margin:auto so tall content
+ * scrolls instead of clipping (justify-content:center + overflow clips the
+ * top — Honor phone). */
 .cloud-away {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+  align-items: stretch;
   padding: 64px 16px 80px;
   pointer-events: none;
   color: rgba(232, 236, 244, 0.92);
@@ -520,6 +539,14 @@ body.grabbing {
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
   z-index: 20;
   overflow-y: auto;
+}
+
+.cloud-away-inner {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
 }
 
 .cloud-away-now {
