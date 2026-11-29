@@ -502,40 +502,44 @@ body.grabbing {
   outline: 1px solid rgba(91, 155, 213, 0.7);
 }
 
-/* Away display (pet at another home): always-on whereabouts. */
+/* Away display (pet at another home): plain text straight on the page
+ * background — NO panel (老金): no border, no box, no blur. Centered where
+ * the pet would stand. */
 .cloud-away {
-  width: min(430px, 92vw);
+  position: fixed;
+  inset: 0;
   display: flex;
   flex-direction: column;
+  align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 10px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 14px;
-  background: rgba(22, 28, 44, 0.92);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  color: #e8ecf4;
+  padding: 64px 16px 80px;
+  pointer-events: none;
+  color: rgba(232, 236, 244, 0.92);
   font-size: 13px;
-  max-height: 62vh;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  z-index: 20;
   overflow-y: auto;
-  overscroll-behavior: contain;
 }
 
 .cloud-away-now {
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.5;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.6;
+  text-align: center;
 }
 
 .cloud-away-h {
-  margin-top: 4px;
+  margin-top: 10px;
   font-size: 11px;
-  color: #9fb0cc;
+  color: rgba(159, 176, 204, 0.85);
+  letter-spacing: 2px;
 }
 
 .cloud-away-visits {
   display: flex;
   flex-direction: column;
+  width: min(430px, 90vw);
 }
 
 .cloud-vrow {
@@ -543,12 +547,7 @@ body.grabbing {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 8px;
-  border-radius: 8px;
-}
-
-.cloud-vrow:nth-child(odd) {
-  background: rgba(255, 255, 255, 0.04);
+  padding: 5px 8px;
 }
 
 .cloud-vname {
