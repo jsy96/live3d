@@ -22,6 +22,9 @@ export class MouseInteractor {
     this.hooks = hooks;
 
     this.dragging = false;
+    // While the wardrobe paints on the model, every pet gesture would fight
+    // the brush — suspend them all until resume().
+    this.suspended = false;
     this.downAt = 0;
     this.downX = 0;
     this.downY = 0;
@@ -49,6 +52,7 @@ export class MouseInteractor {
     };
     this._onWheel = (e) => {
       // Scroll over the pet turns it; over the desktop it scrolls normally.
+      if (this.suspended) return;
       if (!this.hit.hit(e.clientX, e.clientY)) return;
       e.preventDefault();
       const step = e.deltaY > 0 ? -45 : 45;
@@ -74,6 +78,19 @@ export class MouseInteractor {
     c.removeEventListener('wheel', this._onWheel);
   }
 
+  suspend() {
+    this.suspended = true;
+    this.dragging = false;
+    this.downRegion = null;
+    this._orbit = null;
+    document.body.classList.remove('grabbing');
+    document.body.classList.remove('grab');
+  }
+
+  resume() {
+    this.suspended = false;
+  }
+
   _ndc(e) {
     const c = this.viewer.canvas;
     const w = c.clientWidth || 1;
@@ -82,6 +99,7 @@ export class MouseInteractor {
   }
 
   _move(e) {
+    if (this.suspended) return;
     const ndc = this._ndc(e);
     this.animator.setPointer(ndc.x, ndc.y);
     this.hooks.onPointerNDC?.(ndc.x, ndc.y);
@@ -140,6 +158,7 @@ export class MouseInteractor {
   }
 
   _down(e) {
+    if (this.suspended) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const region = this.hit.hit(e.clientX, e.clientY);
     if (!region) {
@@ -177,6 +196,7 @@ export class MouseInteractor {
   }
 
   _up(e) {
+    if (this.suspended) return;
     document.body.classList.remove('grabbing');
     if (this._orbit) {
       this._orbit = null;
@@ -208,6 +228,7 @@ export class MouseInteractor {
   }
 
   _dbl(e) {
+    if (this.suspended) return;
     if (this.hit.hit(e.clientX, e.clientY)) this.animator.excite();
   }
 }

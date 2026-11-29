@@ -1,0 +1,1169 @@
+// 画衣间 (Wardrobe): paint clothes DIRECTLY on the 3D model and keep them
+// as swappable outfits.
+//   pointer on the model -> raycast -> UV -> stamp onto the material's
+//   texture canvas -> the CanvasTexture updates the render live.
+// An outfit = per-material texture snapshots stored in IndexedDB, so it can
+// be worn / taken off / re-edited any time (auto re-worn after a model
+// reload of the same .vrm). Everything is local to this device — outfits do
+// NOT roam to the phones (each browser keeps its own wardrobe).
+import * as THREE from 'three';
+
+const DB_NAME = 'live3d-wardrobe';
+const DB_VERSION = 1;
+const LS_WEARING = 'live3d.wardrobe.wearing';
+const UNDO_LIMIT = 10;
+
+// ---------------------------------------------------------------------------
+// tiny helpers
+// ---------------------------------------------------------------------------
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
+
+const uid = () =>
+  crypto.randomUUID?.() ?? `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+
+function copyCanvas(src) {
+  const c = document.createElement('canvas');
+  c.width = src.width;
+  c.height = src.height;
+  c.getContext('2d').drawImage(src, 0, 0);
+  return c;
+}
+
+/** Smallest canvas hold of both stroke ends before we connect them with a
+ *  line — beyond this the pointer hopped across UV islands (or the ray left
+ *  the model and came back), and connecting would smear a straight line over
+ *  unrelated parts of the texture. */
+const HOP_LIMIT_FRAC = 0.22;
+
+// ---------------------------------------------------------------------------
+// IndexedDB: 'clothes' holds meta+thumbnail (cheap to list), 'pieces' holds
+// the heavy per-material blobs (only touched when saving / wearing).
+// ---------------------------------------------------------------------------
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('clothes')) db.createObjectStore('clothes', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('pieces')) db.createObjectStore('pieces', { keyPath: 'id' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function tx(db, store, mode, fn) {
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(store, mode);
+    const req = fn(t.objectStore(store));
+    t.oncomplete = () => resolve(req?.result);
+    t.onerror = () => reject(t.error);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// material name heuristics: what counts as "clothes" (pre-checked) vs parts
+// you usually do NOT want to paint over (face / eyes / hair / skin).
+// ---------------------------------------------------------------------------
+// MToon outline passes render the silhouette only — no map, nothing to paint.
+const OUTLINE_RE = /\(\s*outline\s*\)|[-_]outline$|^outline\b/i;
+
+const GUARD_PATTERNS = [
+  [/face|facial|eye|eyes|mouth|tongue|brow|lash|iris|顔|脸|眼|目|口|唇|眉/i, null],
+  [/hair|bang|髪|发|头发/i, null],
+  [/skin|body|flesh|素体|肌|皮肤|身体/i, null],
+];
+const CLOTH_PATTERNS = /cloth|clothes|clothing|outfit|dress|costume|garment|top|shirt|jacket|coat|blouse|bottom|pants|trousers|skirt|shoes|shoe|boot|sock|glove|scarf|hat|cape|服|衣|裙|裤|上衣|鞋|靴|袜|手套|围巾|帽/i;
+
+function classifyMaterial(name) {
+  for (const [re] of GUARD_PATTERNS) {
+    if (re.test(name)) return { label: name, cloth: false };
+  }
+  return { label: name, cloth: CLOTH_PATTERNS.test(name) };
+}
+
+// ---------------------------------------------------------------------------
+// pattern tiles (图案/花纹) and fabric textures (质地), generated in code so
+// no assets are needed. Tiles are cached per (kind,color).
+// ---------------------------------------------------------------------------
+const tileCache = new Map();
+
+function contrastOf(hex) {
+  // pick black or white-ish partner color by luminance
+  const n = parseInt(hex.slice(1), 16);
+  const lum = (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return lum > 0.55 ? '#1f2430' : '#f7f4ee';
+}
+
+function drawStar(ctx, cx, cy, r, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = (Math.PI / 5) * i - Math.PI / 2;
+    const rr = i % 2 === 0 ? r : r * 0.45;
+    const x = cx + Math.cos(a) * rr;
+    const y = cy + Math.sin(a) * rr;
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawHeart(ctx, cx, cy, r, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + r * 0.9);
+  ctx.bezierCurveTo(cx - r * 1.4, cy - r * 0.2, cx - r * 0.55, cy - r * 1.15, cx, cy - r * 0.35);
+  ctx.bezierCurveTo(cx + r * 0.55, cy - r * 1.15, cx + r * 1.4, cy - r * 0.2, cx, cy + r * 0.9);
+  ctx.fill();
+}
+
+function drawFlower(ctx, cx, cy, r, petal, core) {
+  ctx.fillStyle = petal;
+  for (let i = 0; i < 5; i++) {
+    const a = (Math.PI * 2 * i) / 5 - Math.PI / 2;
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(a) * r * 0.62, cy + Math.sin(a) * r * 0.62, r * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function makeTile(kind, color) {
+  const key = `p:${kind}:${color}`;
+  if (tileCache.has(key)) return tileCache.get(key);
+  const c = document.createElement('canvas');
+  c.width = c.height = 36;
+  const ctx = c.getContext('2d');
+  const k = contrastOf(color);
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 36, 36);
+  switch (kind) {
+    case 'stripes':
+      ctx.fillStyle = k;
+      ctx.fillRect(0, 0, 36, 18);
+      break;
+    case 'dots':
+      ctx.fillStyle = k;
+      for (const [x, y] of [[9, 9], [27, 27]]) {
+        ctx.beginPath();
+        ctx.arc(x, y, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    case 'grid':
+      ctx.strokeStyle = k;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(0, 1);
+      ctx.lineTo(36, 1);
+      ctx.moveTo(1, 0);
+      ctx.lineTo(1, 36);
+      ctx.stroke();
+      break;
+    case 'stars':
+      drawStar(ctx, 9, 10, 7, k);
+      drawStar(ctx, 27, 26, 7, k);
+      break;
+    case 'hearts':
+      drawHeart(ctx, 10, 12, 7, k);
+      drawHeart(ctx, 27, 26, 7, k);
+      break;
+    case 'flowers':
+      drawFlower(ctx, 10, 12, 8, k, color);
+      drawFlower(ctx, 27, 27, 8, k, color);
+      break;
+    default:
+      break;
+  }
+  tileCache.set(key, c);
+  return c;
+}
+
+// Fabric "feel" overlays: transparent tiles stamped over the paint layer at
+// low alpha, so the color/pattern below still shows through.
+function makeTextureTile(kind) {
+  const key = `t:${kind}`;
+  if (tileCache.has(key)) return tileCache.get(key);
+  const c = document.createElement('canvas');
+  c.width = c.height = 28;
+  const ctx = c.getContext('2d');
+  switch (kind) {
+    case 'fabric': {
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, 7);
+      ctx.lineTo(28, 7);
+      ctx.moveTo(0, 21);
+      ctx.lineTo(28, 21);
+      ctx.moveTo(7, 0);
+      ctx.lineTo(7, 28);
+      ctx.moveTo(21, 0);
+      ctx.lineTo(21, 28);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath();
+      ctx.moveTo(0, 14);
+      ctx.lineTo(28, 14);
+      ctx.moveTo(14, 0);
+      ctx.lineTo(14, 28);
+      ctx.stroke();
+      break;
+    }
+    case 'leather': {
+      // deterministic pseudo-random grain (same tile every time)
+      let s = 12345;
+      const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+      for (let i = 0; i < 26; i++) {
+        const x = rnd() * 28;
+        const y = rnd() * 28;
+        ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.35)';
+        ctx.beginPath();
+        ctx.arc(x, y, 0.8 + rnd() * 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+    case 'glitter': {
+      let s = 4242;
+      const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+      for (let i = 0; i < 10; i++) {
+        const x = rnd() * 28;
+        const y = rnd() * 28;
+        const g = ctx.createRadialGradient(x, y, 0, x, y, 3);
+        g.addColorStop(0, 'rgba(255,255,255,0.95)');
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(x - 3, y - 3, 6, 6);
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  tileCache.set(key, c);
+  return c;
+}
+
+const SWATCHES = [
+  '#e74c3c', '#e67e22', '#f1c40f', '#2ecc71', '#1abc9c', '#3498db',
+  '#9b59b6', '#e91e63', '#ffffff', '#95a5a6', '#2c3e50', '#8d5524',
+];
+const PATTERNS = [
+  ['none', '纯色'], ['stripes', '条纹'], ['dots', '圆点'], ['grid', '格纹'],
+  ['stars', '星星'], ['hearts', '爱心'], ['flowers', '小花'],
+];
+const TEXTURES = [
+  ['none', '光滑'], ['fabric', '布纹'], ['leather', '皮革'], ['glitter', '亮片'],
+];
+
+// ---------------------------------------------------------------------------
+// the wardrobe
+// ---------------------------------------------------------------------------
+export function createWardrobe({ viewer }) {
+  let dbPromise = null;
+  function db() {
+    if (!dbPromise) dbPromise = openDB();
+    return dbPromise;
+  }
+
+  // --- model state ---------------------------------------------------------
+  let slots = []; // paintable material slots (see collectSlots)
+  let meshes = []; // raycast targets of the current model
+  let modelBase = null;
+
+  let interactor = null; // suspended while painting (no poke / drag / orbit)
+  let open = false;
+
+  const brush = { color: '#e74c3c', size: 22, opacity: 1 };
+  let tool = 'brush'; // 'brush' | 'eraser' | 'fill'
+  let pattern = 'none';
+  let textureFx = 'none';
+
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+
+  // --- material slots ------------------------------------------------------
+  function collectSlots(vrm) {
+    const found = new Map(); // material -> slot (same material on many meshes)
+    const meshList = [];
+    vrm.scene.traverse((o) => {
+      if (!o.isMesh || !o.material) return;
+      meshList.push(o);
+      // Skinned meshes animate away from the bind-pose bounding sphere; widen
+      // it so raycasts (and frustum tests) keep hitting the moving limbs.
+      const g = o.geometry;
+      if (g && !g.boundingSphere) g.computeBoundingSphere();
+      if (g?.boundingSphere) g.boundingSphere.radius *= 2.5;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) {
+        if (!m || found.has(m) || OUTLINE_RE.test(m.name ?? '')) continue;
+        found.set(m, makeSlot(m));
+      }
+    });
+    meshes = meshList;
+    // cloth-like slots first, then everything else, guarded parts last
+    slots = [...found.values()].sort((a, b) => Number(b.cloth) - Number(a.cloth));
+  }
+
+  function makeSlot(mat) {
+    const name = mat.name || '(unnamed)';
+    const { cloth } = classifyMaterial(name);
+    const map = mat.map ?? null;
+    const img = map?.image;
+    const drawable =
+      img &&
+      typeof img.width === 'number' &&
+      (img instanceof ImageBitmap ||
+        img instanceof HTMLImageElement ||
+        img instanceof HTMLCanvasElement ||
+        (typeof OffscreenCanvas !== 'undefined' && img instanceof OffscreenCanvas));
+    const w = drawable ? img.width : 1024;
+    const h = drawable ? img.height : 1024;
+
+    // base = pristine snapshot the eraser (and 脱下) restores to
+    const base = document.createElement('canvas');
+    base.width = w;
+    base.height = h;
+    const bctx = base.getContext('2d');
+    if (drawable) {
+      bctx.drawImage(img, 0, 0, w, h);
+    } else {
+      // untextured material: paint starts from its base color factor
+      const c = mat.color ?? new THREE.Color(0xffffff);
+      bctx.fillStyle = `#${c.getHexString()}`;
+      bctx.fillRect(0, 0, w, h);
+    }
+
+    const canvas = copyCanvas(base);
+    return {
+      mat,
+      name,
+      cloth,
+      enabled: cloth,
+      origMap: map,
+      uvMatrix: map?.matrix ?? null, // KHR_texture_transform (offset/repeat)
+      w,
+      h,
+      base,
+      canvas,
+      ctx: canvas.getContext('2d'),
+      tex: null, // lazily built CanvasTexture once painted
+    };
+  }
+
+  function applyTex(slot) {
+    if (!slot.tex) {
+      slot.tex = new THREE.CanvasTexture(slot.canvas);
+      // match how GLTF loads its textures (flipY off, sRGB colors)
+      slot.tex.flipY = false;
+      slot.tex.wrapS = THREE.RepeatWrapping;
+      slot.tex.wrapT = THREE.RepeatWrapping;
+      slot.tex.colorSpace = THREE.SRGBColorSpace;
+    }
+    if (slot.mat.map !== slot.tex) {
+      slot.mat.map = slot.tex;
+      slot.mat.needsUpdate = true;
+    }
+    slot.tex.needsUpdate = true;
+  }
+
+  function restoreSlot(slot) {
+    if (slot.mat.map !== slot.origMap) {
+      slot.mat.map = slot.origMap;
+      slot.mat.needsUpdate = true;
+    }
+  }
+
+  // --- undo / redo (per-stroke canvas snapshots, taken right before the
+  //     slot is first touched by that stroke) -------------------------------
+  const undoStack = [];
+  const redoStack = [];
+
+  function undoPush(patches) {
+    if (!patches.length) return;
+    undoStack.push({ patches });
+    if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+    redoStack.length = 0;
+    refreshUndoButtons();
+  }
+
+  function blit(slot, src) {
+    slot.ctx.clearRect(0, 0, slot.w, slot.h);
+    slot.ctx.drawImage(src, 0, 0, slot.w, slot.h);
+    applyTex(slot);
+  }
+
+  function undo() {
+    const entry = undoStack.pop();
+    if (!entry) return;
+    const back = entry.patches.map(({ slot, before }) => {
+      const after = copyCanvas(slot.canvas);
+      blit(slot, before);
+      return { slot, before: after };
+    });
+    redoStack.push({ patches: back });
+    refreshUndoButtons();
+    schedulePreview();
+  }
+
+  function redo() {
+    const entry = redoStack.pop();
+    if (!entry) return;
+    const back = entry.patches.map(({ slot, before }) => {
+      const after = copyCanvas(slot.canvas);
+      blit(slot, before);
+      return { slot, before: after };
+    });
+    undoStack.push({ patches: back });
+    refreshUndoButtons();
+    schedulePreview();
+  }
+
+  // --- painting ------------------------------------------------------------
+  let strokeTouched = null; // Map<slot, backupCanvas> while a stroke is live
+  let lastPt = null; // last painted texture point {slot, x, y}
+
+  function touchSlot(slot) {
+    if (!strokeTouched) return;
+    if (!strokeTouched.has(slot)) strokeTouched.set(slot, copyCanvas(slot.canvas));
+  }
+
+  function fillStyleFor(ctx) {
+    if (pattern === 'none') return brush.color;
+    return ctx.createPattern(makeTile(pattern, brush.color), 'repeat');
+  }
+
+  function brushScale(slot) {
+    return slot.w / 1024;
+  }
+
+  function paintDot(slot, x, y) {
+    paintLine(slot, null, { x, y });
+  }
+
+  function paintLine(slot, from, to) {
+    const ctx = slot.ctx;
+    const s = brushScale(slot);
+    const width = Math.max(2, brush.size * s);
+    ctx.save();
+    ctx.globalAlpha = brush.opacity;
+    ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.lineWidth = width;
+    ctx.strokeStyle = fillStyleFor(ctx);
+    ctx.beginPath();
+    if (from) {
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+    } else {
+      // a zero-length segment still renders a dot thanks to round caps
+      ctx.moveTo(to.x, to.y);
+      ctx.lineTo(to.x + 0.01, to.y);
+    }
+    ctx.stroke();
+    if (textureFx !== 'none') {
+      ctx.globalAlpha = brush.opacity * 0.4;
+      ctx.strokeStyle = ctx.createPattern(makeTextureTile(textureFx), 'repeat');
+      ctx.stroke(); // same path, fabric overlay on top
+    }
+    ctx.restore();
+    applyTex(slot);
+  }
+
+  function eraserStamp(slot, x, y) {
+    const ctx = slot.ctx;
+    const r = Math.max(1, (brush.size / 2) * brushScale(slot));
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.drawImage(slot.base, 0, 0); // restore the pristine pixels inside
+    ctx.restore();
+    applyTex(slot);
+  }
+
+  function eraserLine(slot, from, to) {
+    const r = Math.max(1, (brush.size / 2) * brushScale(slot));
+    const step = Math.max(1, r * 0.35);
+    if (!from) {
+      eraserStamp(slot, to.x, to.y);
+      return;
+    }
+    const d = Math.hypot(to.x - from.x, to.y - from.y);
+    const n = Math.max(1, Math.ceil(d / step));
+    for (let i = 0; i <= n; i++) {
+      eraserStamp(slot, from.x + ((to.x - from.x) * i) / n, from.y + ((to.y - from.y) * i) / n);
+    }
+  }
+
+  /** Repaint whole garments: 'source-atop' keeps the original alpha, so
+   *  transparent cut-outs (lace hems, skirt slits) stay cut out. */
+  function fillGarments() {
+    const targets = slots.filter((s) => s.enabled);
+    if (!targets.length) return;
+    const patches = targets.map((slot) => ({ slot, before: copyCanvas(slot.canvas) }));
+    for (const slot of targets) {
+      const ctx = slot.ctx;
+      ctx.save();
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.fillStyle = fillStyleFor(ctx);
+      ctx.fillRect(0, 0, slot.w, slot.h);
+      if (textureFx !== 'none') {
+        ctx.globalAlpha = 0.4;
+        ctx.fillStyle = ctx.createPattern(makeTextureTile(textureFx), 'repeat');
+        ctx.fillRect(0, 0, slot.w, slot.h);
+      }
+      ctx.restore();
+      applyTex(slot);
+    }
+    undoPush(patches);
+    schedulePreview();
+  }
+
+  function restoreOriginal() {
+    const targets = slots.filter((s) => s.enabled);
+    if (!targets.length) return;
+    const patches = targets.map((slot) => ({ slot, before: copyCanvas(slot.canvas) }));
+    for (const slot of targets) {
+      blit(slot, slot.base);
+    }
+    undoPush(patches);
+    schedulePreview();
+  }
+
+  // --- raycast -------------------------------------------------------------
+  function materialAt(mesh, faceIndex) {
+    const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+    if (mats.length <= 1) return mats[0] ?? null;
+    const idx3 = faceIndex * 3;
+    for (const g of mesh.geometry?.groups ?? []) {
+      if (idx3 >= g.start && idx3 < g.start + g.count) return mats[g.materialIndex] ?? mats[0];
+    }
+    return mats[0] ?? null;
+  }
+
+  function slotOf(mesh, faceIndex) {
+    const mat = materialAt(mesh, faceIndex);
+    if (!mat) return null;
+    return slots.find((s) => s.mat === mat) ?? null;
+  }
+
+  /** NDC raycast; returns {slot, x, y} in texture pixels, or null. */
+  function pick(nx, ny) {
+    ndc.set(nx, ny);
+    raycaster.setFromCamera(ndc, viewer.camera);
+    const hits = raycaster.intersectObjects(meshes, false);
+    for (const h of hits) {
+      if (!h.uv) continue;
+      const slot = slotOf(h.object, h.faceIndex);
+      if (!slot) continue;
+      const u = h.uv.x;
+      const v = h.uv.y;
+      if (slot.uvMatrix) {
+        const p = new THREE.Vector2(u, v).applyMatrix3(slot.uvMatrix);
+        return { slot, x: p.x * slot.w, y: p.y * slot.h };
+      }
+      return { slot, x: u * slot.w, y: v * slot.h };
+    }
+    return null;
+  }
+
+  function paintAt(nx, ny) {
+    const hit = pick(nx, ny);
+    if (!hit) return null;
+    const index = slots.indexOf(hit.slot);
+    if (tool === 'fill') {
+      if (hit.slot.enabled) fillGarments();
+      return { hit: true, index, slot: hit.slot.name, painted: hit.slot.enabled, fill: true };
+    }
+    if (!hit.slot.enabled) return { hit: true, index, slot: hit.slot.name, painted: false };
+    touchSlot(hit.slot);
+    const cur = { slot: hit.slot, x: hit.x, y: hit.y };
+    const connect =
+      lastPt &&
+      lastPt.slot === hit.slot &&
+      Math.hypot(cur.x - lastPt.x, cur.y - lastPt.y) < Math.hypot(hit.slot.w, hit.slot.h) * HOP_LIMIT_FRAC;
+    if (tool === 'eraser') eraserLine(hit.slot, connect ? lastPt : null, cur);
+    else paintLine(hit.slot, connect ? lastPt : null, cur);
+    lastPt = cur;
+    schedulePreview();
+    return { hit: true, index, slot: hit.slot.name, painted: true };
+  }
+
+  // --- pointer plumbing (rAF-throttled: one raycast per frame at most) -----
+  let pendingMove = null;
+  let rafId = 0;
+
+  function onPointerDown(e) {
+    if (!open) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const c = viewer.canvas;
+    const nx = (e.clientX / (c.clientWidth || 1)) * 2 - 1;
+    const ny = -(e.clientY / (c.clientHeight || 1)) * 2 + 1;
+    strokeTouched = new Map();
+    lastPt = null;
+    const res = paintAt(nx, ny);
+    if (res?.hit) {
+      try {
+        c.setPointerCapture?.(e.pointerId);
+      } catch {
+        /* synthetic events carry no active pointer — fine, stroke still works */
+      }
+      e.preventDefault();
+    }
+  }
+
+  function onPointerMove(e) {
+    if (!open || !strokeTouched) return;
+    pendingMove = { x: e.clientX, y: e.clientY };
+    if (!rafId) {
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const p = pendingMove;
+        pendingMove = null;
+        if (!p || !strokeTouched) return;
+        const c = viewer.canvas;
+        const nx = (p.x / (c.clientWidth || 1)) * 2 - 1;
+        const ny = -(p.y / (c.clientHeight || 1)) * 2 + 1;
+        // pointer left the model: break the line so re-entering doesn't smear
+        const hit = pick(nx, ny);
+        if (!hit || !hit.slot.enabled) {
+          lastPt = null;
+          return;
+        }
+        paintAt(nx, ny);
+      });
+    }
+  }
+
+  function endStroke() {
+    if (!strokeTouched) return;
+    const patches = [...strokeTouched].map(([slot, before]) => ({ slot, before }));
+    strokeTouched = null;
+    lastPt = null;
+    undoPush(patches);
+  }
+
+  const canvas = viewer.canvas;
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', endStroke);
+  canvas.addEventListener('pointercancel', endStroke);
+
+  // --- outfits storage -----------------------------------------------------
+  function getWearing() {
+    try {
+      return localStorage.getItem(LS_WEARING);
+    } catch {
+      return null;
+    }
+  }
+  function setWearing(id) {
+    try {
+      id ? localStorage.setItem(LS_WEARING, id) : localStorage.removeItem(LS_WEARING);
+    } catch {
+      /* private mode etc. — outfits still work within this session */
+    }
+  }
+
+  function canvasToBlob(c) {
+    // WebP (with alpha) when the encoder supports it — far smaller in IDB
+    return new Promise((resolve) => {
+      c.toBlob((b) => {
+        if (b && b.type === 'image/webp') return resolve(b);
+        c.toBlob((b2) => resolve(b2), 'image/png');
+      }, 'image/webp', 0.9);
+    });
+  }
+
+  async function saveOutfit(name) {
+    const customized = slots.filter((s) => s.mat.map === s.tex && s.tex);
+    if (!customized.length) return { ok: false, error: 'no-custom' };
+    const items = [];
+    let thumb = null;
+    for (const s of customized) {
+      const blob = await canvasToBlob(s.canvas);
+      items.push({ mat: s.name, blob });
+      if (!thumb) {
+        const t = document.createElement('canvas');
+        t.width = 72;
+        t.height = 72;
+        const tctx = t.getContext('2d');
+        const r = Math.min(s.w, s.h) / 72;
+        tctx.drawImage(s.canvas, (s.w - 72 * r) / 2, (s.h - 72 * r) / 2, 72 * r, 72 * r, 0, 0, 72, 72);
+        thumb = await canvasToBlob(t);
+      }
+    }
+    const all = await listClothes();
+    const exist = all.find((c) => c.model === modelBase && c.name === name);
+    const id = exist?.id ?? uid();
+    await tx(await db(), 'pieces', 'readwrite', (store) =>
+      store.put({ id, items: items.map(({ mat, blob }) => ({ mat, blob })) })
+    );
+    await tx(await db(), 'clothes', 'readwrite', (store) =>
+      store.put({ id, name, model: modelBase, createdAt: exist?.createdAt ?? Date.now(), thumb, count: items.length })
+    );
+    setWearing(id);
+    return { ok: true, id };
+  }
+
+  async function listClothes() {
+    try {
+      return (await tx(await db(), 'clothes', 'readonly', (s) => s.getAll())) ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function wear(id) {
+    try {
+      const piece = await tx(await db(), 'pieces', 'readonly', (s) => s.get(id));
+      if (!piece) return false;
+      // reset every slot first so a partial outfit doesn't stack on an old one
+      for (const s of slots) {
+        blit(s, s.base);
+        restoreSlot(s);
+      }
+      let applied = 0;
+      for (const { mat, blob } of piece.items ?? []) {
+        for (const s of slots.filter((x) => x.name === mat)) {
+          const bmp = await createImageBitmap(blob);
+          s.ctx.clearRect(0, 0, s.w, s.h);
+          s.ctx.drawImage(bmp, 0, 0, s.w, s.h);
+          applyTex(s);
+          applied++;
+        }
+      }
+      setWearing(applied ? id : null);
+      return applied > 0;
+    } catch (err) {
+      console.error(`[wardrobe] wear failed: ${err?.message}`);
+      return false;
+    }
+  }
+
+  function unwear() {
+    for (const s of slots) {
+      blit(s, s.base);
+      restoreSlot(s);
+    }
+    setWearing(null);
+  }
+
+  async function deleteOutfit(id) {
+    await tx(await db(), 'clothes', 'readwrite', (s) => s.delete(id));
+    await tx(await db(), 'pieces', 'readwrite', (s) => s.delete(id));
+    if (getWearing() === id) setWearing(null);
+  }
+
+  // --- UI ------------------------------------------------------------------
+  const root = el('div', 'wd-root');
+  const fab = el('button', 'wd-fab', '👗');
+  fab.title = '画衣间：给桌宠画一件衣服';
+  const panel = el('div', 'wd-panel hidden');
+
+  fab.addEventListener('click', () => togglePanel(true));
+  root.append(fab, panel);
+  document.body.append(root);
+
+  const closeBtn = el('button', 'wd-close', '✕');
+  closeBtn.addEventListener('click', () => togglePanel(false));
+  const head = el('div', 'wd-head');
+  head.append(el('div', 'wd-title', '👗 画衣间'), closeBtn);
+
+  const body = el('div', 'wd-body');
+
+  // -- part chips
+  body.append(el('div', 'wd-sec-h', '画哪里（选衣服部位）'));
+  const chipBox = el('div', 'wd-chips');
+
+  // -- tools
+  body.append(el('div', 'wd-sec-h', '工具'));
+  const toolBox = el('div', 'wd-tools');
+  const toolBtns = {};
+  for (const [t, label] of [['brush', '🖌 画笔'], ['eraser', '🧽 橡皮'], ['fill', '🪣 整件填充']]) {
+    const b = el('button', 'wd-tool' + (t === tool ? ' cur' : ''), label);
+    b.addEventListener('click', () => {
+      tool = t;
+      for (const [k, btn] of Object.entries(toolBtns)) btn.classList.toggle('cur', k === t);
+    });
+    toolBtns[t] = b;
+    toolBox.append(b);
+  }
+
+  // -- colors
+  body.append(el('div', 'wd-sec-h', '颜色'));
+  const colorBox = el('div', 'wd-colors');
+  const customColor = el('input', 'wd-color-custom');
+  customColor.type = 'color';
+  customColor.value = brush.color;
+  customColor.title = '自定义颜色';
+  for (const c of SWATCHES) {
+    const sw = el('button', 'wd-swatch');
+    sw.style.background = c;
+    sw.title = c;
+    sw.addEventListener('click', () => {
+      brush.color = c;
+      customColor.value = c;
+      markSwatch(c);
+    });
+    colorBox.append(sw);
+  }
+  customColor.addEventListener('input', () => {
+    brush.color = customColor.value;
+    markSwatch(null);
+  });
+  colorBox.append(customColor);
+  function markSwatch(c) {
+    [...colorBox.querySelectorAll('.wd-swatch')].forEach((s, i) =>
+      s.classList.toggle('cur', c != null && SWATCHES[i] === c)
+    );
+  }
+
+  // -- brush size / opacity
+  body.append(el('div', 'wd-sec-h', '笔刷'));
+  const sizeRow = el('div', 'wd-slider-row');
+  const sizeVal = el('span', 'wd-slider-val', String(brush.size));
+  const sizeInput = el('input');
+  sizeInput.type = 'range';
+  sizeInput.min = '4';
+  sizeInput.max = '90';
+  sizeInput.value = String(brush.size);
+  sizeInput.addEventListener('input', () => {
+    brush.size = Number(sizeInput.value);
+    sizeVal.textContent = sizeInput.value;
+  });
+  sizeRow.append(el('span', 'wd-slider-label', '粗细'), sizeInput, sizeVal);
+
+  const opRow = el('div', 'wd-slider-row');
+  const opVal = el('span', 'wd-slider-val', '100%');
+  const opInput = el('input');
+  opInput.type = 'range';
+  opInput.min = '10';
+  opInput.max = '100';
+  opInput.value = '100';
+  opInput.addEventListener('input', () => {
+    brush.opacity = Number(opInput.value) / 100;
+    opVal.textContent = `${opInput.value}%`;
+  });
+  opRow.append(el('span', 'wd-slider-label', '浓淡'), opInput, opVal);
+
+  // -- patterns & textures
+  body.append(el('div', 'wd-sec-h', '图案花纹'));
+  const patBox = el('div', 'wd-pats');
+  const patBtns = {};
+  for (const [k, label] of PATTERNS) {
+    const b = el('button', 'wd-pat' + (k === pattern ? ' cur' : ''));
+    if (k !== 'none') {
+      const icon = el('canvas', 'wd-pat-icon');
+      icon.width = icon.height = 30;
+      const ic = icon.getContext('2d');
+      ic.fillStyle = ic.createPattern(makeTile(k, '#5b9bd5'), 'repeat');
+      ic.fillRect(0, 0, 30, 30);
+      b.append(icon);
+    }
+    b.append(el('span', null, label));
+    b.addEventListener('click', () => {
+      pattern = k;
+      for (const [kk, btn] of Object.entries(patBtns)) btn.classList.toggle('cur', kk === k);
+    });
+    patBtns[k] = b;
+    patBox.append(b);
+  }
+
+  body.append(el('div', 'wd-sec-h', '质地'));
+  const texBox = el('div', 'wd-pats');
+  const texBtns = {};
+  for (const [k, label] of TEXTURES) {
+    const b = el('button', 'wd-pat' + (k === textureFx ? ' cur' : ''));
+    if (k !== 'none') {
+      const icon = el('canvas', 'wd-pat-icon');
+      icon.width = icon.height = 30;
+      const ic = icon.getContext('2d');
+      ic.fillStyle = '#3a4a6b';
+      ic.fillRect(0, 0, 30, 30);
+      ic.fillStyle = ic.createPattern(makeTextureTile(k), 'repeat');
+      ic.fillRect(0, 0, 30, 30);
+      b.append(icon);
+    }
+    b.append(el('span', null, label));
+    b.addEventListener('click', () => {
+      textureFx = k;
+      for (const [kk, btn] of Object.entries(texBtns)) btn.classList.toggle('cur', kk === k);
+    });
+    texBtns[k] = b;
+    texBox.append(b);
+  }
+
+  // -- actions
+  const actBox = el('div', 'wd-actions');
+  const undoBtn = el('button', 'wd-act', '↩ 撤销');
+  const redoBtn = el('button', 'wd-act', '↪ 重做');
+  const resetBtn = el('button', 'wd-act', '⟲ 恢复原样');
+  undoBtn.addEventListener('click', undo);
+  redoBtn.addEventListener('click', redo);
+  resetBtn.addEventListener('click', restoreOriginal);
+  actBox.append(undoBtn, redoBtn, resetBtn);
+
+  // -- texture preview
+  body.append(el('div', 'wd-sec-h', '贴图预览'));
+  const preview = el('canvas', 'wd-preview');
+  preview.width = 216;
+  preview.height = 216;
+  let previewRaf = 0;
+  function schedulePreview() {
+    if (previewRaf || !open) return;
+    previewRaf = requestAnimationFrame(() => {
+      previewRaf = 0;
+      const slot = slots.find((s) => s.enabled) ?? slots[0];
+      if (!slot) return;
+      const ctx = preview.getContext('2d');
+      ctx.clearRect(0, 0, preview.width, preview.height);
+      const r = Math.min(preview.width / slot.w, preview.height / slot.h);
+      const w = slot.w * r;
+      const h = slot.h * r;
+      ctx.drawImage(slot.canvas, (preview.width - w) / 2, (preview.height - h) / 2, w, h);
+    });
+  }
+
+  // -- wardrobe list
+  body.append(el('div', 'wd-sec-h', '我的衣柜'));
+  const saveRow = el('div', 'wd-save-row');
+  const nameInput = el('input', 'wd-name');
+  nameInput.type = 'text';
+  nameInput.maxLength = 24;
+  nameInput.placeholder = '这件衣服叫…';
+  const saveBtn = el('button', 'wd-save', '💾 存为衣服');
+  saveRow.append(nameInput, saveBtn);
+  const listBox = el('div', 'wd-list');
+
+  saveBtn.addEventListener('click', async () => {
+    const name = nameInput.value.trim();
+    if (!name) {
+      saveBtn.textContent = '先起个名字';
+      setTimeout(() => (saveBtn.textContent = '💾 存为衣服'), 1200);
+      return;
+    }
+    saveBtn.disabled = true;
+    saveBtn.textContent = '保存中…';
+    const res = await saveOutfit(name);
+    saveBtn.disabled = false;
+    saveBtn.textContent = res.ok ? '✓ 已存进衣柜' : '还没画过（先上色）';
+    setTimeout(() => (saveBtn.textContent = '💾 存为衣服'), 1600);
+    if (res.ok) {
+      nameInput.value = '';
+      refreshList();
+      refreshChips();
+    }
+  });
+  nameInput.addEventListener('keydown', (e) => e.key === 'Enter' && saveBtn.click());
+
+  const hint = el('div', 'wd-hint', '直接在模型身上拖动上色 · 画的即是所穿');
+
+  body.append(chipBox, toolBox, colorBox, sizeRow, opRow, patBox, texBox, actBox, preview, saveRow, listBox);
+  panel.append(head, body, hint);
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && open) togglePanel(false);
+  });
+
+  function refreshChips() {
+    chipBox.replaceChildren();
+    if (!slots.length) {
+      chipBox.append(el('div', 'wd-dim', '（模型还没加载）'));
+      return;
+    }
+    for (const slot of slots) {
+      const chip = el('button', 'wd-chip' + (slot.enabled ? ' cur' : ''), slot.name);
+      chip.title = slot.cloth ? '衣服部位' : '默认不选（脸/皮肤等），点可强选';
+      chip.addEventListener('click', () => {
+        slot.enabled = !slot.enabled;
+        chip.classList.toggle('cur', slot.enabled);
+      });
+      chipBox.append(chip);
+    }
+  }
+
+  function refreshUndoButtons() {
+    undoBtn.disabled = undoStack.length === 0;
+    redoBtn.disabled = redoStack.length === 0;
+  }
+
+  async function refreshList() {
+    const clothes = await listClothes();
+    listBox.replaceChildren();
+    if (!clothes.length) {
+      listBox.append(el('div', 'wd-dim', '衣柜还空着——画点东西再存'));
+      return;
+    }
+    const wearing = getWearing();
+    const mine = clothes.filter((c) => c.model === modelBase);
+    const other = clothes.filter((c) => c.model !== modelBase);
+    for (const c of [...mine].sort((a, b) => b.createdAt - a.createdAt)) {
+      const card = el('div', 'wd-card' + (wearing === c.id ? ' wearing' : ''));
+      const thumb = el('img', 'wd-thumb');
+      if (c.thumb) thumb.src = URL.createObjectURL(c.thumb);
+      else thumb.style.background = '#2c3e50';
+      const info = el('div', 'wd-card-info');
+      info.append(el('div', 'wd-card-name', c.name));
+      info.append(el('div', 'wd-card-sub', `${c.count} 个部位`));
+      const ops = el('div', 'wd-card-ops');
+      const wearB = el('button', 'wd-mini', wearing === c.id ? '脱下' : '穿上');
+      wearB.addEventListener('click', async () => {
+        if (getWearing() === c.id) {
+          unwear();
+        } else {
+          const ok = await wear(c.id);
+          if (!ok) return;
+        }
+        refreshList();
+        refreshChips();
+      });
+      const editB = el('button', 'wd-mini', '编辑');
+      editB.title = '穿上并继续画';
+      editB.addEventListener('click', async () => {
+        await wear(c.id);
+        refreshList();
+        refreshChips();
+        schedulePreview();
+      });
+      const delB = el('button', 'wd-mini danger', '删');
+      delB.addEventListener('click', async () => {
+        if (!confirm(`删除衣服「${c.name}」？`)) return;
+        await deleteOutfit(c.id);
+        refreshList();
+      });
+      ops.append(wearB, editB, delB);
+      card.append(thumb, info, ops);
+      listBox.append(card);
+    }
+    if (other.length) {
+      listBox.append(el('div', 'wd-dim', `（还有 ${other.length} 件属于其他模型，换回那个模型可见）`));
+    }
+  }
+
+  function togglePanel(v) {
+    open = v ?? !open;
+    panel.classList.toggle('hidden', !open);
+    fab.classList.toggle('hidden', open);
+    if (open) {
+      refreshChips();
+      refreshList();
+      refreshUndoButtons();
+      schedulePreview();
+    }
+    interactor?.[open ? 'suspend' : 'resume']();
+  }
+
+  /** Interactive rects (window-relative) to keep clickable on the desktop's
+   *  click-through window: the FAB and, while open, the panel. */
+  function uiRects() {
+    const out = [];
+    const r = (n) => {
+      if (n && !n.classList.contains('hidden')) {
+        const b = n.getBoundingClientRect();
+        if (b.width > 0) out.push({ x: b.left, y: b.top, w: b.width, h: b.height });
+      }
+    };
+    r(fab);
+    r(panel);
+    return out;
+  }
+
+  // --- model lifecycle -----------------------------------------------------
+  async function onModelChanged(vrm, base) {
+    // wipe state of the previous model (also restores any painted material)
+    for (const s of slots) restoreSlot(s);
+    slots = [];
+    meshes = [];
+    modelBase = base ?? null;
+    undoStack.length = 0;
+    redoStack.length = 0;
+    if (!vrm) {
+      fab.classList.add('hidden');
+      return;
+    }
+    collectSlots(vrm);
+    fab.classList.toggle('hidden', open); // FAB hides while the panel is open
+    refreshChips();
+    if (open) {
+      refreshList();
+      schedulePreview();
+    }
+    // re-wear what this model was last dressed in
+    const wearing = getWearing();
+    if (wearing) {
+      const clothes = await listClothes();
+      const rec = clothes.find((c) => c.id === wearing && c.model === modelBase);
+      if (rec) wear(wearing);
+      else if (!clothes.some((c) => c.id === wearing)) setWearing(null); // stale
+    }
+  }
+
+  function setInteractor(it) {
+    interactor = it;
+    if (open) it?.suspend();
+  }
+
+  // --- test hooks (used by scripts/test-wardrobe.mjs e2e) -------------------
+  function state() {
+    return {
+      open,
+      model: modelBase,
+      wearing: getWearing(),
+      slots: slots.map((s) => ({
+        name: s.name,
+        cloth: s.cloth,
+        enabled: s.enabled,
+        customized: s.mat.map === s.tex && !!s.tex,
+      })),
+      undo: undoStack.length,
+    };
+  }
+
+  return {
+    onModelChanged,
+    setInteractor,
+    uiRects,
+    get isOpen() {
+      return open;
+    },
+    toggle: () => togglePanel(),
+    openPanel: () => togglePanel(true),
+    closePanel: () => togglePanel(false),
+    testPaintAt(nx, ny) {
+      strokeTouched = new Map();
+      const res = paintAt(nx, ny);
+      endStroke();
+      return res;
+    },
+    testSetSlot(i, v) {
+      if (slots[i]) slots[i].enabled = v;
+      refreshChips();
+    },
+    testSlotPainted(i) {
+      const s = slots[i];
+      if (!s) return null;
+      return s.canvas.toDataURL('image/png') !== s.base.toDataURL('image/png');
+    },
+    testSlotMapIsCustom(i) {
+      const s = slots[i];
+      return !!s && s.mat.map === s.tex && !!s.tex;
+    },
+    testSave: saveOutfit,
+    testWear: wear,
+    testUnwear: unwear,
+    testDelete: deleteOutfit,
+    testList: listClothes,
+    state,
+  };
+}

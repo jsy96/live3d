@@ -596,6 +596,13 @@ function sendCliToRenderer(cmds) {
   }
 }
 
+// e2e isolation: scripts/test-wardrobe.mjs boots its own app instance with a
+// CDP port; point it at a scratch userData dir so the real pet's
+// single-instance lock cannot quit it (and vice versa).
+if (process.env.LIVE3D_USER_DATA_DIR) {
+  app.setPath('userData', process.env.LIVE3D_USER_DATA_DIR);
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();

@@ -7,6 +7,7 @@ import { HitTester } from './interaction/hit-test.js';
 import { MouseInteractor } from './interaction/mouse.js';
 import { createWebPicker } from './web-picker.js';
 import { createCloudRoamUI } from './cloud-roam-ui.js';
+import { createWardrobe } from './wardrobe.js';
 import { platform } from './platform.js';
 
 // Uncaught errors land in the log with full stacks (console-message hook in
@@ -54,6 +55,9 @@ async function main() {
   let currentModelName = null;
   let currentAnimName = null;
   let webPicker = null; // phone console, web mode only
+  // 👗 画衣间: paint outfits directly on the model; per-device wardrobe.
+  const wardrobe = createWardrobe({ viewer });
+  window.__wd = wardrobe; // e2e / console handle
 
   function showPanel(message) {
     panelError.textContent = message || '';
@@ -87,6 +91,7 @@ async function main() {
           platform.reportFacing(viewer.facingTarget);
         },
       });
+      wardrobe.setInteractor(interactor);
       panel.classList.add('hidden');
       if (typeof entry === 'object' && entry.path) {
         platform.reportCurrentModel(entry.path);
@@ -98,6 +103,12 @@ async function main() {
         webPicker?.select({ model: currentModelName });
       }
       vrmaPlayer?.rebind(vrm);
+      // Wardrobe rebinds to the new model (and re-wears its saved outfit).
+      if (typeof entry === 'object' && entry.path) {
+        wardrobe.onModelChanged(vrm, entry.path.split(/[\\/]/).pop().toLowerCase());
+      } else {
+        wardrobe.onModelChanged(vrm, null);
+      }
       console.log('[ai-live3d] model loaded');
       if (pendingAnimation !== undefined) {
         const e = pendingAnimation;
@@ -376,18 +387,36 @@ async function main() {
       platform.updateRegion(region);
     }
   }
+  function unionRect(a, b) {
+    if (!a) return b;
+    if (!b) return a;
+    const x = Math.min(a.x, b.x);
+    const y = Math.min(a.y, b.y);
+    return {
+      x,
+      y,
+      w: Math.max(a.x + a.w, b.x + b.w) - x,
+      h: Math.max(a.y + a.h, b.y + b.h) - y,
+    };
+  }
+
   function updateInteractiveRegion() {
     let region = hitTester ? hitTester.getRegion() : null;
     if (!region && !panel.classList.contains('hidden')) {
       const r = panel.getBoundingClientRect();
       region = { x: r.left, y: r.top, w: r.width, h: r.height };
     }
+    // The wardrobe's FAB / panel must stay clickable on the click-through
+    // desktop window, so merge their rects into the interactive region.
+    for (const r of wardrobe.uiRects()) region = unionRect(region, r);
     sendRegion(region);
   }
 
   // Right-click anywhere on the pet or the setup panel -> model picker menu.
   window.addEventListener('contextmenu', (e) => {
     e.preventDefault();
+    // While painting, keep the right button quiet (no native menu pop-up).
+    if (wardrobe.isOpen) return;
     platform.showModelPicker(e.clientX, e.clientY);
   });
 
