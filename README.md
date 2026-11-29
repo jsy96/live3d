@@ -4,9 +4,12 @@ AI 驱动的 3D 桌面宠物：VRM 模型 + Electron 透明窗口 + Three.js 渲
 
 - Gitee 仓库：<https://gitee.com/jsy96/live3d>
 - 云版入口：**`https://zc.leige.online/`**（Cloudflare Worker 前置 + 腾讯云 CloudBase 托管内容；备用直连 `https://ajmj-d2g1eishpbe7677fe-1301305388.tcloudbaseapp.com/pet/`——腾讯测试域名，浏览器首次访问会弹「风险提醒」确认页）
-- 当前版本：**v1.0.261129-2**（版本号唯一来源：`main/version.js`，显示于托盘菜单/tooltip 与 `?debug=1` 角标）
+- 当前版本：**v1.0.261129-3**（版本号唯一来源：`main/version.js`，显示于托盘菜单/tooltip 与 `?debug=1` 角标）
 
 ## 更新记录
+
+- **v1.0.261129-3**（2026-11-29，控制台改底部·老金反馈）
+  - 5 个下拉按钮从左侧竖排改为**底部居中横排**（经典移动端工具栏位置，避开 iPhone 底部安全区），下拉列表改为**向上弹出**（bottom:100% 居中）；e2e 回归 zc 真址全绿
 
 - **v1.0.261129-2**（2026-11-29，控制台改左侧竖排·老金反馈）
   - 5 个下拉按钮（模型/Actions/Dances/Idle/Emotions）从顶部横向排列改为**屏幕左侧中间纵向排列**（fixed 左缘垂直居中），下拉列表改为**向右弹出**（left:100%），不再遮桌宠上方；顶部条只剩角落两钮（接回家/送回云之家）+ 在别人家时的去向卡片
