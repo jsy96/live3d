@@ -701,15 +701,15 @@ body.wd-painting #stage {
   padding: 0 14px 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
-.wd-sec-h {
-  margin: 8px 2px 0;
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #9fb0cc;
+/* thin separators between control groups (section headers removed) */
+.wd-gap {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.1);
+  margin: 2px 0;
+  flex: 0 0 auto;
 }
 
 .wd-hint {

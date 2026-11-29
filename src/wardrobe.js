@@ -783,12 +783,12 @@ export function createWardrobe({ viewer }) {
 
   const body = el('div', 'wd-body');
 
-  // -- part chips
-  body.append(el('div', 'wd-sec-h', '画哪里（选衣服部位）'));
+  // -- part chips (no section headers — 老金: they carried no information;
+  //   the controls are self-explanatory, headers only wasted vertical space)
   const chipBox = el('div', 'wd-chips');
+  chipBox.title = '选择要画的衣服部位（默认已选衣服类；脸/皮肤等点可选）';
 
   // -- tools
-  body.append(el('div', 'wd-sec-h', '工具'));
   const toolBox = el('div', 'wd-tools');
   const toolBtns = {};
   for (const [t, label] of [['brush', '🖌 画笔'], ['eraser', '🧽 橡皮'], ['fill', '🪣 整件填充']]) {
@@ -802,7 +802,6 @@ export function createWardrobe({ viewer }) {
   }
 
   // -- colors
-  body.append(el('div', 'wd-sec-h', '颜色'));
   const colorBox = el('div', 'wd-colors');
   const customColor = el('input', 'wd-color-custom');
   customColor.type = 'color';
@@ -831,7 +830,6 @@ export function createWardrobe({ viewer }) {
   }
 
   // -- brush size / opacity
-  body.append(el('div', 'wd-sec-h', '笔刷'));
   const sizeRow = el('div', 'wd-slider-row');
   const sizeVal = el('span', 'wd-slider-val', String(brush.size));
   const sizeInput = el('input');
@@ -859,7 +857,6 @@ export function createWardrobe({ viewer }) {
   opRow.append(el('span', 'wd-slider-label', '浓淡'), opInput, opVal);
 
   // -- patterns & textures
-  body.append(el('div', 'wd-sec-h', '图案花纹'));
   const patBox = el('div', 'wd-pats');
   const patBtns = {};
   for (const [k, label] of PATTERNS) {
@@ -881,7 +878,7 @@ export function createWardrobe({ viewer }) {
     patBox.append(b);
   }
 
-  body.append(el('div', 'wd-sec-h', '质地'));
+  const texGap = el('div', 'wd-gap');
   const texBox = el('div', 'wd-pats');
   const texBtns = {};
   for (const [k, label] of TEXTURES) {
@@ -916,7 +913,6 @@ export function createWardrobe({ viewer }) {
   actBox.append(undoBtn, redoBtn, resetBtn);
 
   // -- texture preview
-  body.append(el('div', 'wd-sec-h', '贴图预览'));
   const preview = el('canvas', 'wd-preview');
   preview.width = 216;
   preview.height = 216;
@@ -937,7 +933,6 @@ export function createWardrobe({ viewer }) {
   }
 
   // -- wardrobe list
-  body.append(el('div', 'wd-sec-h', '我的衣柜'));
   const saveRow = el('div', 'wd-save-row');
   const nameInput = el('input', 'wd-name');
   nameInput.type = 'text';
@@ -970,7 +965,12 @@ export function createWardrobe({ viewer }) {
 
   const hint = el('div', 'wd-hint', '直接在模型身上拖动上色 · 画的即是所穿');
 
-  body.append(chipBox, toolBox, colorBox, sizeRow, opRow, patBox, texBox, actBox, preview, saveRow, listBox);
+  // separators between control groups (headers are gone — 老金)
+  const sep = () => el('div', 'wd-gap');
+  body.append(
+    chipBox, sep(), toolBox, colorBox, sizeRow, opRow, patBox, texGap, texBox,
+    sep(), actBox, preview, sep(), saveRow, listBox
+  );
   panel.append(head, body, hint);
 
   window.addEventListener('keydown', (e) => {
