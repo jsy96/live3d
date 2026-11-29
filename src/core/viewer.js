@@ -53,6 +53,9 @@ export function createViewer(canvas) {
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
+    // The wardrobe editor resizes the desktop window mid-session; re-frame
+    // the model so it neither clips nor shrinks to a corner of the new size.
+    if (current) fitCameraToModel({ camera }, current);
   }
   fitRenderer();
   window.addEventListener('resize', fitRenderer);
@@ -130,6 +133,11 @@ export function createViewer(canvas) {
     },
     render() {
       renderer.render(scene, camera);
+    },
+    // Re-measure the canvas and re-frame the model — the wardrobe editor
+    // changes the stage's CSS box (and the desktop window) mid-session.
+    refit() {
+      fitRenderer();
     },
     setLookFromPointer(nx, ny) {
       // Place the look target in front of the camera, offset by pointer NDC.

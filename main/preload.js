@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('live3d', {
   // Renderer startup finished; the main process flushes queued CLI commands.
   ready: () => ipcRenderer.send('app:ready'),
   moveWindowBy: (dx, dy) => ipcRenderer.send('win:moveBy', dx, dy),
+  // 画衣间: expand the window while editing outfits, restore on close.
+  wardrobeLayout: (expand) => ipcRenderer.send('win:wardrobeLayout', !!expand),
   onModelChanged: (cb) => {
     ipcRenderer.on('models:changed', (_event, entry) => cb(entry));
   },

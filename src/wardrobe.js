@@ -7,6 +7,7 @@
 // reload of the same .vrm). Everything is local to this device — outfits do
 // NOT roam to the phones (each browser keeps its own wardrobe).
 import * as THREE from 'three';
+import { platform } from './platform.js';
 
 const DB_NAME = 'live3d-wardrobe';
 const DB_VERSION = 1;
@@ -1062,6 +1063,13 @@ export function createWardrobe({ viewer }) {
       schedulePreview();
     }
     interactor?.[open ? 'suspend' : 'resume']();
+    // The stage canvas yields the panel strip (CSS) and re-frames the model
+    // into the remaining area — one rAF later so the new layout is measured.
+    document.body.classList.toggle('wd-painting', open);
+    requestAnimationFrame(() => viewer.refit());
+    // Desktop: widen the window while editing — the 380px pet window is too
+    // cramped to paint in AND show the panel. Restores the exact rect on close.
+    platform.wardrobeLayout(open);
   }
 
   /** Interactive rects (window-relative) to keep clickable on the desktop's

@@ -606,13 +606,13 @@ body.grabbing {
   left: 12px;
   top: 50%;
   transform: translateY(-50%);
-  width: 46px;
-  height: 46px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.45);
   background: rgba(43, 58, 85, 0.82);
   color: #fff;
-  font-size: 20px;
+  font-size: 23px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
@@ -624,12 +624,26 @@ body[data-pet-here='0'] .wd-fab {
   display: none;
 }
 
+/* While editing, the paintable model moves OUT of the panel's way: the stage
+ * canvas gives up the panel strip (right side in landscape, bottom in
+ * portrait) and re-frames itself there — no overlap, no hidden arms. */
+body.wd-painting #stage {
+  right: calc(min(348px, 62vw) + 14px);
+}
+
+@media (orientation: portrait) {
+  body.wd-painting #stage {
+    right: 0;
+    bottom: 58vh;
+  }
+}
+
 .wd-panel {
   position: fixed;
   top: 10px;
   bottom: 10px;
   right: 10px;
-  width: min(300px, 46vw);
+  width: min(348px, 62vw);
   display: flex;
   flex-direction: column;
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -638,7 +652,7 @@ body[data-pet-here='0'] .wd-fab {
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   color: #e8ecf4;
-  font-size: 13px;
+  font-size: 14px;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
   z-index: 55;
 }
@@ -652,7 +666,7 @@ body[data-pet-here='0'] .wd-fab {
     left: 0;
     right: 0;
     width: auto;
-    height: 54vh;
+    height: 58vh;
     border-radius: 16px 16px 0 0;
   }
 }
@@ -666,7 +680,7 @@ body[data-pet-here='0'] .wd-fab {
 
 .wd-title {
   font-weight: 700;
-  font-size: 15px;
+  font-size: 16px;
 }
 
 .wd-close {
@@ -709,15 +723,20 @@ body[data-pet-here='0'] .wd-fab {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  /* AvatarSample has 17+ material chips — cap the block so the tools below
+   * stay on the first screen instead of being pushed out of view. */
+  max-height: 108px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .wd-chip {
-  padding: 6px 11px;
+  padding: 8px 13px;
   border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.06);
   color: #cdd8ea;
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
 }
 
@@ -734,12 +753,12 @@ body[data-pet-here='0'] .wd-fab {
 
 .wd-tool {
   flex: 1;
-  padding: 8px 6px;
+  padding: 10px 6px;
   border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.08);
   color: #e8ecf4;
-  font-size: 13px;
+  font-size: 14px;
   cursor: pointer;
 }
 
@@ -756,8 +775,8 @@ body[data-pet-here='0'] .wd-fab {
 }
 
 .wd-swatch {
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   border: 2px solid rgba(255, 255, 255, 0.25);
   cursor: pointer;
@@ -769,8 +788,8 @@ body[data-pet-here='0'] .wd-fab {
 }
 
 .wd-color-custom {
-  width: 34px;
-  height: 30px;
+  width: 40px;
+  height: 34px;
   padding: 0;
   border: 1px solid rgba(255, 255, 255, 0.3);
   border-radius: 8px;
@@ -811,13 +830,13 @@ body[data-pet-here='0'] .wd-fab {
 .wd-pat {
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 9px;
+  gap: 6px;
+  padding: 7px 11px;
   border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.06);
   color: #e8ecf4;
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
 }
 
@@ -827,8 +846,8 @@ body[data-pet-here='0'] .wd-fab {
 }
 
 .wd-pat-icon {
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   border-radius: 5px;
 }
 
@@ -839,12 +858,12 @@ body[data-pet-here='0'] .wd-fab {
 
 .wd-act {
   flex: 1;
-  padding: 8px 4px;
+  padding: 10px 4px;
   border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.08);
   color: #e8ecf4;
-  font-size: 12.5px;
+  font-size: 13.5px;
   cursor: pointer;
 }
 
@@ -872,21 +891,21 @@ body[data-pet-here='0'] .wd-fab {
 .wd-name {
   flex: 1;
   min-width: 0;
-  padding: 8px 10px;
+  padding: 9px 11px;
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.08);
   color: #e8ecf4;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .wd-save {
-  padding: 8px 12px;
+  padding: 9px 13px;
   border: 1px solid rgba(91, 155, 213, 0.8);
   border-radius: 10px;
   background: rgba(91, 155, 213, 0.32);
   color: #fff;
-  font-size: 13px;
+  font-size: 14px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -918,8 +937,8 @@ body[data-pet-here='0'] .wd-fab {
 }
 
 .wd-thumb {
-  width: 42px;
-  height: 42px;
+  width: 52px;
+  height: 52px;
   border-radius: 8px;
   object-fit: cover;
   background: #2c3e50;
@@ -932,7 +951,7 @@ body[data-pet-here='0'] .wd-fab {
 }
 
 .wd-card-name {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -950,12 +969,12 @@ body[data-pet-here='0'] .wd-fab {
 }
 
 .wd-mini {
-  padding: 5px 8px;
+  padding: 7px 10px;
   border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.08);
   color: #e8ecf4;
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
   white-space: nowrap;
 }

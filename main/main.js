@@ -299,6 +299,37 @@ function registerIpc() {
     win.setPosition(x + Math.round(dx), y + Math.round(dy));
   });
 
+  // 画衣间 layout: entering expands the narrow pet window so the editor panel
+  // AND the paintable model both get room; leaving restores the exact rect.
+  // The bottom-right corner stays anchored (that's where the pet lives).
+  let wardrobeSavedRect = null; // null = currently at pet size
+  ipcMain.on('win:wardrobeLayout', (_event, expand) => {
+    // no-op guard: already-expanded expand, or already-pet-size collapse
+    if (!win || expand === (wardrobeSavedRect !== null)) return;
+    const wa = screen.getPrimaryDisplay().workArea;
+    if (expand) {
+      const [x, y] = win.getPosition();
+      const [w, h] = win.getSize();
+      wardrobeSavedRect = { x, y, w, h };
+      const nw = Math.min(Math.round(w * 2.1), Math.round(wa.width * 0.9));
+      const nh = Math.min(Math.round(Math.max(h, 720)), Math.round(wa.height * 0.94));
+      win.setResizable(true);
+      win.setBounds({
+        width: nw,
+        height: nh,
+        x: Math.max(wa.x, x + w - nw), // keep the bottom-right corner put
+        y: Math.max(wa.y, y + h - nh),
+      });
+      win.setResizable(false);
+    } else if (wardrobeSavedRect) {
+      const r = wardrobeSavedRect;
+      wardrobeSavedRect = null;
+      win.setResizable(true);
+      win.setBounds({ width: r.w, height: r.h, x: r.x, y: r.y });
+      win.setResizable(false);
+    }
+  });
+
   ipcMain.handle('app:version', () => APP_VERSION);
   ipcMain.on('app:toggleDevTools', () => win?.webContents.toggleDevTools());
   ipcMain.on('app:quit', () => app.quit());

@@ -212,6 +212,13 @@ export const platform = {
     if (bridge) bridge.moveWindowBy(dx, dy);
   },
 
+  // 画衣间 editor space: the desktop window widens while the wardrobe panel
+  // is open (bigger panel + bigger paintable model), then shrinks back.
+  // Web pages already have the full screen — no-op there.
+  wardrobeLayout(expand) {
+    if (bridge) bridge.wardrobeLayout(expand);
+  },
+
   // Desktop: tray/menu picker events. Web: the same events arrive over the
   // roaming WebSocket (desktop switches model -> every phone follows).
   onModelChanged(cb) {

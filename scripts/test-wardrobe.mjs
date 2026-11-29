@@ -135,9 +135,15 @@ try {
   // --- DOM: FAB opens the panel ------------------------------------------------
   const fabExists = await page.eval('!!document.querySelector(".wd-fab")');
   check('wardrobe FAB present', fabExists === true);
+  const winW0 = await page.eval('window.innerWidth');
   await page.eval('document.querySelector(".wd-fab").click()');
+  await sleep(700); // resize IPC round-trip + relayout
   const panelVisible = await page.eval('!document.querySelector(".wd-panel").classList.contains("hidden")');
   check('FAB click opens the panel', panelVisible === true);
+  const winW1 = await page.eval('window.innerWidth');
+  check('desktop window widens for the editor', winW1 > winW0 + 200, `w ${winW0} -> ${winW1}`);
+  const panelW = await page.eval('document.querySelector(".wd-panel").getBoundingClientRect().width');
+  check('editor panel is the big layout (>=300px)', panelW >= 300, `panelW=${panelW}`);
   const openState = (await page.eval('__wd.state()'))?.open;
   check('panel state tracks open', openState === true, `open=${openState}`);
   const chips = await page.eval('document.querySelectorAll(".wd-chip").length');
@@ -157,8 +163,11 @@ try {
 
   // close panel via ✕
   await page.eval('document.querySelector(".wd-close").click()');
+  await sleep(700);
   const closed = (await page.eval('__wd.state()'))?.open === false;
   check('✕ closes the panel', closed === true);
+  const winW2 = await page.eval('window.innerWidth');
+  check('window shrinks back on close', Math.abs(winW2 - winW0) <= 2, `w0=${winW0} w2=${winW2}`);
 
   // --- real pointer event through the DOM path --------------------------------
   // (start clean so "some slot customized" can only come from this stroke)
