@@ -152,6 +152,8 @@ try {
   check('3 tools rendered (brush/eraser/fill)', toolBtns === 3, `tools=${toolBtns}`);
   const patBtns = await page.eval('document.querySelectorAll(".wd-pat").length');
   check('patterns + textures rendered', patBtns === 11, `pats=${patBtns} (7 patterns + 4 textures)`);
+  const selOk = await page.eval('getComputedStyle(document.querySelector(".wd-name")).userSelect');
+  check('name input allows text entry (user-select:text)', selOk === 'text', `userSelect=${selOk}`);
 
   // undo via the panel button, then redo
   await page.eval('[...document.querySelectorAll(".wd-act")].find(b=>b.textContent.includes("撤销")).click()');

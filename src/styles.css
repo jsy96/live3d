@@ -16,6 +16,16 @@ body {
   font-family: 'Microsoft YaHei', system-ui, sans-serif;
 }
 
+/* Inputs MUST opt back into selection: body's user-select:none is inherited,
+ * and iOS Safari / older WebKits (Honor browser) REFUSE TYPING into
+ * user-select:none inputs entirely — desktop Chromium is unaffected, which
+ * is why this only broke on phones. */
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 /* LAN web mode (phone): the desktop window is transparent, but a plain web
    page needs a backdrop or the pet floats on blinding white. Keep it calm so
    it reads as "environment", not as a box around the pet... */

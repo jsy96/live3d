@@ -4,9 +4,13 @@ AI 驱动的 3D 桌面宠物：VRM 模型 + Electron 透明窗口 + Three.js 渲
 
 - Gitee 仓库：<https://gitee.com/jsy96/live3d>
 - 云版入口：**`https://zc.leige.online/`**（Cloudflare Worker 前置 + 腾讯云 CloudBase 托管内容；备用直连 `https://ajmj-d2g1eishpbe7677fe-1301305388.tcloudbaseapp.com/pet/`——腾讯测试域名，浏览器首次访问会弹「风险提醒」确认页）
-- 当前版本：**v1.0.261130-5**（版本号唯一来源：`main/version.js`，显示于托盘菜单/tooltip 与 `?debug=1` 角标）
+- 当前版本：**v1.0.261130-6**（版本号唯一来源：`main/version.js`，显示于托盘菜单/tooltip 与 `?debug=1` 角标）
 
 ## 更新记录
+
+- **v1.0.261130-6**（2026-11-30，修手机上衣服名字输不进去·老金反馈）
+  - 根因：`body { user-select:none }`（桌宠手势需要）被输入框继承——**iOS Safari / 荣耀等老 WebKit 内核对 user-select:none 的输入框直接拒绝输入**（桌面 Chromium 不受影响，CDP 原生键盘事件实测桌面打字正常，所以只在手机上炸）
+  - 修复：全局 `input, textarea { user-select:text; -webkit-user-select:text }` 让输入框豁免；e2e 加 computedStyle 断言防回归，33 项全绿
 
 - **v1.0.261130-5**（2026-11-30，跨模型同步衣品·老金需求）
   - **衣服带配方**：保存衣服时自动记录整套「配方」——填充记为**部位类型**（tops/bottoms/shoes/cloth，按材质名归类），画笔/橡皮每一笔记为**骨骼锚定坐标**（VRM normalized rig 标准骨骼空间下的偏移，与具体模型无关，rig 根的朝向/摆位全被抵消）
