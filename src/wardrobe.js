@@ -302,6 +302,9 @@ export function createWardrobe({ viewer }) {
   let slots = []; // paintable material slots (see collectSlots)
   let meshes = []; // raycast targets of the current model
   let modelBase = null;
+  // The part being edited RIGHT NOW (single select): the 2D board shows its
+  // texture and both board strokes and on-model strokes only paint it.
+  let currentSlot = null;
 
   let interactor = null; // suspended while painting (no poke / drag / orbit)
   let open = false;
@@ -371,7 +374,6 @@ export function createWardrobe({ viewer }) {
       mat,
       name,
       cloth,
-      enabled: cloth,
       origMap: map,
       uvMatrix: map?.matrix ?? null, // KHR_texture_transform (offset/repeat)
       w,
@@ -444,7 +446,7 @@ export function createWardrobe({ viewer }) {
     redoStack.push({ patches: back, op: entry.op });
     if (entry.op) opLog.pop(); // recipe rewinds with the canvas
     refreshUndoButtons();
-    schedulePreview();
+    scheduleBoard();
   }
 
   function redo() {
@@ -458,7 +460,7 @@ export function createWardrobe({ viewer }) {
     undoStack.push({ patches: back, op: entry.op });
     if (entry.op) opLog.push(entry.op);
     refreshUndoButtons();
-    schedulePreview();
+    scheduleBoard();
   }
 
   // --- rig-space anchoring (for cross-model stroke replay) -----------------
@@ -507,6 +509,88 @@ export function createWardrobe({ viewer }) {
     if (!best) return null;
     const off = pRig.applyMatrix4(best.inv);
     return { b: best.name, o: [off.x, off.y, off.z] };
+  }
+
+  /**
+   * Texture pixel -> recipe anchor (for strokes painted on the 2D board).
+   * Finds the triangle whose UVs contain the point, barycentric-interpolates
+   * the bind-pose position + skin weights, skins it into the CURRENT pose,
+   * then anchors it like an on-model stroke — so board strokes replay on
+   * other models too. Returns null for blank (unused) texture areas.
+   */
+  const _skinM = new THREE.Matrix4();
+  const _skinV = new THREE.Vector3();
+  function uvAnchor(slot, tx, ty) {
+    let u = tx / slot.w;
+    let v = ty / slot.h;
+    if (slot.uvMatrix) {
+      const inv = new THREE.Matrix3().copy(slot.uvMatrix).invert();
+      const p = new THREE.Vector3(u, v, 1).applyMatrix3(inv);
+      u = p.x;
+      v = p.y;
+    }
+    for (const mesh of meshes) {
+      const geo = mesh.geometry;
+      const uvA = geo?.attributes?.uv;
+      const posA = geo?.attributes?.position;
+      if (!uvA || !posA) continue;
+      // triangle index ranges belonging to this slot's material
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const ranges = [];
+      if (mats.length <= 1) {
+        ranges.push([0, geo.index ? geo.index.count : posA.count]);
+      } else {
+        for (const g of geo.groups ?? []) {
+          if (mats[g.materialIndex] === slot.mat) ranges.push([g.start, g.count]);
+        }
+      }
+      if (!ranges.length) continue;
+      const idx = geo.index;
+      const skI = geo.attributes.skinIndex;
+      const skW = geo.attributes.skinWeight;
+      for (const [start, count] of ranges) {
+        for (let t = start; t < start + count; t += 3) {
+          const ia = idx ? idx.getX(t) : t;
+          const ib = idx ? idx.getX(t + 1) : t + 1;
+          const ic = idx ? idx.getX(t + 2) : t + 2;
+          const aU = uvA.getX(ia), aV = uvA.getY(ia);
+          const bU = uvA.getX(ib), bV = uvA.getY(ib);
+          const cU = uvA.getX(ic), cV = uvA.getY(ic);
+          const d = (bV - cV) * (aU - cU) + (cU - bU) * (aV - cV);
+          if (Math.abs(d) < 1e-12) continue;
+          const w1 = ((bV - cV) * (u - cU) + (cU - bU) * (v - cV)) / d;
+          const w2 = ((cV - aV) * (u - cU) + (aU - cU) * (v - cV)) / d;
+          const w3 = 1 - w1 - w2;
+          if (w1 < -0.001 || w2 < -0.001 || w3 < -0.001) continue;
+          // bind-pose local position (barycentric)
+          _skinV.set(
+            posA.getX(ia) * w1 + posA.getX(ib) * w2 + posA.getX(ic) * w3,
+            posA.getY(ia) * w1 + posA.getY(ib) * w2 + posA.getY(ic) * w3,
+            posA.getZ(ia) * w1 + posA.getZ(ib) * w2 + posA.getZ(ic) * w3
+          );
+          // skin to the current pose: up to 4 influences from vertex ia
+          // (interpolating weights across the triangle is over-precision here)
+          let world = null;
+          if (skI && skW && mesh.isSkinnedMesh && mesh.skeleton) {
+            world = new THREE.Vector3();
+            const w4 = [skW.getX(ia), skW.getY(ia), skW.getZ(ia), skW.getW(ia)];
+            const b4 = [skI.getX(ia), skI.getY(ia), skI.getZ(ia), skI.getW(ia)];
+            for (let k = 0; k < 4; k++) {
+              if (w4[k] <= 0) continue;
+              const bone = mesh.skeleton.bones[b4[k]];
+              if (!bone) continue;
+              _skinM.copy(bone.matrixWorld).multiply(mesh.skeleton.boneInverses[b4[k]]);
+              if (mesh.bindMatrix) _skinM.multiply(mesh.bindMatrix);
+              world.addScaledVector(_skinV.clone().applyMatrix4(_skinM), w4[k]);
+            }
+          } else {
+            world = _skinV.clone().applyMatrix4(mesh.matrixWorld);
+          }
+          return anchorPoint(world);
+        }
+      }
+    }
+    return null;
   }
 
   // --- painting ------------------------------------------------------------
@@ -588,8 +672,8 @@ export function createWardrobe({ viewer }) {
 
   /** Repaint whole garments: 'source-atop' keeps the original alpha, so
    *  transparent cut-outs (lace hems, skirt slits) stay cut out. */
-  function fillGarments() {
-    const targets = slots.filter((s) => s.enabled);
+  function fillTargets(targets) {
+    targets = targets.filter(Boolean);
     if (!targets.length) return;
     const patches = targets.map((slot) => ({ slot, before: copyCanvas(slot.canvas) }));
     for (const slot of targets) {
@@ -613,18 +697,18 @@ export function createWardrobe({ viewer }) {
       pattern,
       fx: textureFx,
     });
-    schedulePreview();
+    scheduleBoard();
   }
 
   function restoreOriginal() {
-    const targets = slots.filter((s) => s.enabled);
+    const targets = slots.filter((s) => s.cloth);
     if (!targets.length) return;
     const patches = targets.map((slot) => ({ slot, before: copyCanvas(slot.canvas) }));
     for (const slot of targets) {
       blit(slot, slot.base);
     }
     undoPush(patches, { kind: 'reset' });
-    schedulePreview();
+    scheduleBoard();
   }
 
   // --- raycast -------------------------------------------------------------
@@ -667,11 +751,13 @@ export function createWardrobe({ viewer }) {
     const hit = pick(nx, ny);
     if (!hit) return null;
     const index = slots.indexOf(hit.slot);
-    if (tool === 'fill') {
-      if (hit.slot.enabled) fillGarments();
-      return { hit: true, index, slot: hit.slot.name, painted: hit.slot.enabled, fill: true };
+    if (tool === 'fill' || tool === 'fillAll') {
+      // clicking any garment triggers the fill; skin/face clicks do nothing
+      if (!hit.slot.cloth) return { hit: true, index, slot: hit.slot.name, painted: false };
+      fillTargets(tool === 'fillAll' ? slots.filter((s) => s.cloth) : [currentSlot]);
+      return { hit: true, index, slot: hit.slot.name, painted: true, fill: true };
     }
-    if (!hit.slot.enabled) return { hit: true, index, slot: hit.slot.name, painted: false };
+    if (hit.slot !== currentSlot) return { hit: true, index, slot: hit.slot.name, painted: false };
     touchSlot(hit.slot);
     // record the recipe point (bone-anchored, model-independent)
     if (hit.point) {
@@ -686,7 +772,7 @@ export function createWardrobe({ viewer }) {
     if (tool === 'eraser') eraserLine(hit.slot, connect ? lastPt : null, cur);
     else paintLine(hit.slot, connect ? lastPt : null, cur);
     lastPt = cur;
-    schedulePreview();
+    scheduleBoard();
     return { hit: true, index, slot: hit.slot.name, painted: true };
   }
 
@@ -729,7 +815,7 @@ export function createWardrobe({ viewer }) {
         const ny = -(p.y / (c.clientHeight || 1)) * 2 + 1;
         // pointer left the model: break the line so re-entering doesn't smear
         const hit = pick(nx, ny);
-        if (!hit || !hit.slot.enabled) {
+        if (!hit || hit.slot !== currentSlot) {
           lastPt = null;
           return;
         }
@@ -1037,7 +1123,7 @@ export function createWardrobe({ viewer }) {
   // -- tools
   const toolBox = el('div', 'wd-tools');
   const toolBtns = {};
-  for (const [t, label] of [['brush', '🖌 画笔'], ['eraser', '🧽 橡皮'], ['fill', '🪣 整件填充']]) {
+  for (const [t, label] of [['brush', '🖌 画笔'], ['eraser', '🧽 橡皮'], ['fill', '🪣 填本件'], ['fillAll', '🎨 填全套']]) {
     const b = el('button', 'wd-tool' + (t === tool ? ' cur' : ''), label);
     b.addEventListener('click', () => {
       tool = t;
@@ -1158,24 +1244,108 @@ export function createWardrobe({ viewer }) {
   resetBtn.addEventListener('click', restoreOriginal);
   actBox.append(undoBtn, redoBtn, resetBtn);
 
-  // -- texture preview
-  const preview = el('canvas', 'wd-preview');
-  preview.width = 216;
-  preview.height = 216;
-  let previewRaf = 0;
-  function schedulePreview() {
-    if (previewRaf || !open) return;
-    previewRaf = requestAnimationFrame(() => {
-      previewRaf = 0;
-      const slot = slots.find((s) => s.enabled) ?? slots[0];
-      if (!slot) return;
-      const ctx = preview.getContext('2d');
-      ctx.clearRect(0, 0, preview.width, preview.height);
-      const r = Math.min(preview.width / slot.w, preview.height / slot.h);
-      const w = slot.w * r;
-      const h = slot.h * r;
-      ctx.drawImage(slot.canvas, (preview.width - w) / 2, (preview.height - h) / 2, w, h);
+  // -- 2D texture board: THE editor (老金 prefers painting in the panel) —
+  //    strokes land on the current part's texture and the 3D model shows
+  //    them live (it IS the CanvasTexture being painted).
+  const boardCap = el('div', 'wd-board-cap', '（先选部位）');
+  const board = el('canvas', 'wd-board');
+  board.width = 320;
+  board.height = 320;
+  board.title = '直接在这块贴图上画衣服，模特身上实时同步';
+  let boardRaf = 0;
+
+  function redrawBoard() {
+    const slot = currentSlot;
+    const ctx = board.getContext('2d');
+    ctx.clearRect(0, 0, board.width, board.height);
+    if (!slot) return;
+    const r = Math.min(board.width / slot.w, board.height / slot.h);
+    const w = slot.w * r;
+    const h = slot.h * r;
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(slot.canvas, (board.width - w) / 2, (board.height - h) / 2, w, h);
+  }
+
+  function scheduleBoard() {
+    if (boardRaf) return;
+    boardRaf = requestAnimationFrame(() => {
+      boardRaf = 0;
+      redrawBoard();
     });
+  }
+
+  function boardSlotPoint(e) {
+    const slot = currentSlot;
+    if (!slot) return null;
+    const r = board.getBoundingClientRect();
+    if (r.width < 2) return null;
+    // letterbox-aware: the texture is drawn centered with aspect kept
+    const s = Math.min(board.width / slot.w, board.height / slot.h);
+    const dw = slot.w * s;
+    const dh = slot.h * s;
+    const ox = (board.width - dw) / 2;
+    const oy = (board.height - dh) / 2;
+    const x = ((e.clientX - r.left) / r.width) * board.width;
+    const y = ((e.clientY - r.top) / r.height) * board.height;
+    const tx = ((x - ox) / dw) * slot.w;
+    const ty = ((y - oy) / dh) * slot.h;
+    if (tx < 0 || ty < 0 || tx > slot.w || ty > slot.h) return null;
+    return { x: tx, y: ty };
+  }
+
+  let boardAnchorCounter = 0;
+  function boardPaint(e) {
+    const slot = currentSlot;
+    const p = boardSlotPoint(e);
+    if (!slot || !p) return false;
+    if (tool === 'fill' || tool === 'fillAll') {
+      fillTargets(tool === 'fillAll' ? slots.filter((s) => s.cloth) : [currentSlot]);
+      return true;
+    }
+    touchSlot(slot);
+    // recipe anchor every 3rd point (board points are dense)
+    if (boardAnchorCounter++ % 3 === 0) {
+      const a = uvAnchor(slot, p.x, p.y);
+      if (a) strokePts.push(a);
+    }
+    const cur = { slot, x: p.x, y: p.y };
+    const connect =
+      lastPt &&
+      lastPt.slot === slot &&
+      Math.hypot(cur.x - lastPt.x, cur.y - lastPt.y) < Math.hypot(slot.w, slot.h) * HOP_LIMIT_FRAC;
+    if (tool === 'eraser') eraserLine(slot, connect ? lastPt : null, cur);
+    else paintLine(slot, connect ? lastPt : null, cur);
+    lastPt = cur;
+    scheduleBoard();
+    return true;
+  }
+
+  board.addEventListener('pointerdown', (e) => {
+    if (!open || e.button !== 0) return;
+    strokeTouched = new Map();
+    lastPt = null;
+    strokePts = [];
+    boardAnchorCounter = 0;
+    buildRigCache();
+    if (boardPaint(e)) {
+      try {
+        board.setPointerCapture?.(e.pointerId);
+      } catch {
+        /* synthetic events — fine */
+      }
+      e.preventDefault();
+    } else {
+      strokeTouched = null;
+    }
+  });
+  board.addEventListener('pointermove', (e) => {
+    if (!open || !strokeTouched) return;
+    boardPaint(e);
+  });
+  board.addEventListener('pointercancel', endStroke);
+
+  function refreshBoardCap() {
+    boardCap.textContent = currentSlot ? `贴图画板：${currentSlot.name}` : '（先选部位）';
   }
 
   // -- wardrobe list
@@ -1209,13 +1379,15 @@ export function createWardrobe({ viewer }) {
   });
   nameInput.addEventListener('keydown', (e) => e.key === 'Enter' && saveBtn.click());
 
-  const hint = el('div', 'wd-hint', '直接在模型身上拖动上色 · 画的即是所穿');
+  const hint = el('div', 'wd-hint', '在贴图画板上画，模特身上实时穿 · 直接点模特身上画也行');
 
   // separators between control groups (headers are gone — 老金)
   const sep = () => el('div', 'wd-gap');
+  // The board is the star of the panel (老金 edits here) — right under the
+  // part chips, always on the first screen; tools live below it.
   body.append(
-    chipBox, sep(), toolBox, colorBox, sizeRow, opRow, patBox, texGap, texBox,
-    sep(), actBox, preview, sep(), saveRow, listBox
+    chipBox, boardCap, board, sep(), toolBox, colorBox, sizeRow, opRow, patBox, texGap, texBox,
+    sep(), actBox, sep(), saveRow, listBox
   );
   panel.append(head, body, hint);
 
@@ -1230,11 +1402,13 @@ export function createWardrobe({ viewer }) {
       return;
     }
     for (const slot of slots) {
-      const chip = el('button', 'wd-chip' + (slot.enabled ? ' cur' : ''), slot.name);
-      chip.title = slot.cloth ? '衣服部位' : '默认不选（脸/皮肤等），点可强选';
+      const chip = el('button', 'wd-chip' + (slot === currentSlot ? ' cur' : ''), slot.name);
+      chip.title = '选中后贴图画板编辑这个部位';
       chip.addEventListener('click', () => {
-        slot.enabled = !slot.enabled;
-        chip.classList.toggle('cur', slot.enabled);
+        currentSlot = slot;
+        refreshChips();
+        refreshBoardCap();
+        scheduleBoard();
       });
       chipBox.append(chip);
     }
@@ -1281,7 +1455,7 @@ export function createWardrobe({ viewer }) {
         await wear(c.id);
         refreshList();
         refreshChips();
-        schedulePreview();
+        scheduleBoard();
       });
       const delB = el('button', 'wd-mini danger', '删');
       delB.addEventListener('click', async () => {
@@ -1319,7 +1493,7 @@ export function createWardrobe({ viewer }) {
           }
           refreshList();
           refreshChips();
-          schedulePreview();
+          scheduleBoard();
         });
         const delB = el('button', 'wd-mini danger', '删');
         delB.addEventListener('click', async () => {
@@ -1344,9 +1518,10 @@ export function createWardrobe({ viewer }) {
     fab.classList.toggle('hidden', open);
     if (open) {
       refreshChips();
+      refreshBoardCap();
       refreshList();
       refreshUndoButtons();
-      schedulePreview();
+      scheduleBoard();
     }
     interactor?.[open ? 'suspend' : 'resume']();
     // The stage canvas yields the panel strip (CSS) and re-frames the model
@@ -1379,6 +1554,7 @@ export function createWardrobe({ viewer }) {
     for (const s of slots) restoreSlot(s);
     slots = [];
     meshes = [];
+    currentSlot = null;
     modelBase = base ?? null;
     undoStack.length = 0;
     redoStack.length = 0;
@@ -1388,11 +1564,12 @@ export function createWardrobe({ viewer }) {
       return;
     }
     collectSlots(vrm);
+    currentSlot = slots.find((s) => s.cloth) ?? slots[0] ?? null;
     fab.classList.toggle('hidden', open); // FAB hides while the panel is open
     refreshChips();
     if (open) {
       refreshList();
-      schedulePreview();
+      scheduleBoard();
     }
     // re-wear what was last dressed in — recipe outfits follow across models
     // (wear() replays them onto THIS model); plain ones only fit their own.
@@ -1419,7 +1596,7 @@ export function createWardrobe({ viewer }) {
       slots: slots.map((s) => ({
         name: s.name,
         cloth: s.cloth,
-        enabled: s.enabled,
+        cur: s === currentSlot,
         customized: s.mat.map === s.tex && !!s.tex,
       })),
       undo: undoStack.length,
@@ -1447,8 +1624,14 @@ export function createWardrobe({ viewer }) {
       return res;
     },
     testSetSlot(i, v) {
-      if (slots[i]) slots[i].enabled = v;
+      if (v) {
+        if (slots[i]) currentSlot = slots[i];
+      } else if (slots[i] === currentSlot) {
+        currentSlot = null;
+      }
       refreshChips();
+      refreshBoardCap();
+      scheduleBoard();
     },
     testSlotPainted(i) {
       const s = slots[i];
@@ -1470,7 +1653,7 @@ export function createWardrobe({ viewer }) {
       s.ctx.clearRect(0, 0, s.w, s.h);
       s.ctx.drawImage(bmp, 0, 0, s.w, s.h);
       applyTex(s);
-      schedulePreview();
+      scheduleBoard();
       return true;
     },
     testSave: saveOutfit,

@@ -714,6 +714,13 @@ body.wd-painting #stage {
   gap: 10px;
 }
 
+/* Flex column children with overflow≠visible get automatic min-height 0, so
+ * the tall content squeezed them (the chips collapsed to 0px height!). The
+ * body itself scrolls — children must never shrink. */
+.wd-body > * {
+  flex-shrink: 0;
+}
+
 /* thin separators between control groups (section headers removed) */
 .wd-gap {
   height: 1px;
@@ -882,15 +889,29 @@ body.wd-painting #stage {
   cursor: default;
 }
 
-.wd-preview {
+/* 2D texture board — the main editor (老金): paint HERE, the 3D model
+ * follows live. Checkerboard backdrop so transparent areas read as empty. */
+.wd-board-cap {
+  font-size: 12px;
+  color: #9fb0cc;
+  margin: 2px 2px -2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wd-board {
   width: 100%;
   align-self: center;
-  border-radius: 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
   background:
     linear-gradient(45deg, #2a3149 25%, transparent 25%, transparent 75%, #2a3149 75%),
     linear-gradient(45deg, #2a3149 25%, #20263a 25%, #20263a 75%, #2a3149 75%);
   background-size: 16px 16px;
   background-position: 0 0, 8px 8px;
+  cursor: crosshair;
+  touch-action: none;
 }
 
 .wd-save-row {

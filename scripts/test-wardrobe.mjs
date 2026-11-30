@@ -120,7 +120,7 @@ try {
   console.log(`   model=${state.model}, slots: ${state.slots.map((s) => `${s.name}${s.cloth ? '*' : ''}`).join(', ')}`);
 
   // --- paint engine ----------------------------------------------------------
-  await page.eval('__wd.testSetSlot(0, true)');
+  await page.eval('__wd.testSetSlot(1, true)'); // edit the part (0,-0.35) hits
   const painted = await page.eval('__wd.testPaintAt(0, -0.35)'); // NDC: center, below waist
   check('raycast hit while painting', painted?.hit === true && painted?.painted === true, JSON.stringify(painted));
   const idx = painted?.index ?? 0; // assert against the slot actually hit
@@ -149,7 +149,9 @@ try {
   const chips = await page.eval('document.querySelectorAll(".wd-chip").length');
   check('part chips rendered', chips === state.slots.length, `chips=${chips} slots=${state.slots.length}`);
   const toolBtns = await page.eval('document.querySelectorAll(".wd-tool").length');
-  check('3 tools rendered (brush/eraser/fill)', toolBtns === 3, `tools=${toolBtns}`);
+  check('4 tools rendered (brush/eraser/fill/fillAll)', toolBtns === 4, `tools=${toolBtns}`);
+  const boardExists = await page.eval('!!document.querySelector(".wd-board")');
+  check('2D texture board rendered', boardExists === true);
   const patBtns = await page.eval('document.querySelectorAll(".wd-pat").length');
   check('patterns + textures rendered', patBtns === 11, `pats=${patBtns} (7 patterns + 4 textures)`);
   const selOk = await page.eval('getComputedStyle(document.querySelector(".wd-name")).userSelect');
@@ -187,6 +189,26 @@ try {
   })()`);
   check('synthetic pointerdown paints through the DOM path', domPaint === true, `customized=${domPaint}`);
 
+  // --- 2D texture board (老金: edit INSIDE the panel, model follows live) ------
+  await page.eval('Promise.resolve(__wd.testUnwear())');
+  await page.eval('__wd.testSetSlot(1, true)'); // board edits the current part
+  const boardPaint = await page.eval(`(() => {
+    __wd.openPanel();
+    const b = document.querySelector('.wd-board');
+    const r = b.getBoundingClientRect();
+    const cx = r.left + r.width * 0.5;
+    const cy = r.top + r.height * 0.5;
+    b.dispatchEvent(new PointerEvent('pointerdown', { clientX: cx, clientY: cy, pointerId: 11, pointerType: 'mouse', bubbles: true, cancelable: true }));
+    b.dispatchEvent(new PointerEvent('pointermove', { clientX: cx + 30, clientY: cy + 10, pointerId: 11, bubbles: true, cancelable: true }));
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11 }));
+    const painted = __wd.testSlotPainted(1) && __wd.state().slots[1].customized;
+    __wd.closePanel();
+    return painted;
+  })()`);
+  check('2D board stroke paints the texture (model follows live)', boardPaint === true, `boardPaint=${boardPaint}`);
+  const boardOps = (await page.eval('__wd.state()'))?.ops;
+  check('board stroke recorded recipe ops (uv anchors)', boardOps >= 1, `ops=${boardOps}`);
+
   // --- outfit save / wear / unwear --------------------------------------------
   const saved = await page.eval(`__wd.testSave('e2e-测试衣').then(r => r.ok ? r.id : 'FAIL:' + r.error)`);
   check('outfit saved to wardrobe', typeof saved === 'string' && !saved.startsWith('FAIL:'), String(saved));
@@ -214,13 +236,14 @@ try {
   // verify the recipe re-tailors itself onto B's own UVs.
   await page.eval(`(async () => {
     __wd.testUnwear();
-    // a fill op: blue dots on every enabled garment part
+    // a fill op: blue dots on the bottoms (the part being edited)
     __wd.testSetSlot(1, true);
     document.querySelectorAll('.wd-swatch')[5].click();
     document.querySelectorAll('.wd-pat')[2].click();
-    [...document.querySelectorAll('.wd-tool')].find(b => b.textContent.includes('填充')).click();
+    [...document.querySelectorAll('.wd-tool')].find(b => b.textContent.includes('填本件')).click();
     __wd.testPaintAt(0, -0.35);
-    // a stroke op: back to brush, paint one dab on the torso
+    // a stroke op: back to brush, paint one dab on the torso (its own part)
+    __wd.testSetSlot(0, true);
     [...document.querySelectorAll('.wd-tool')].find(b => b.textContent.includes('画笔')).click();
     document.querySelectorAll('.wd-swatch')[0].click();
     return true;
