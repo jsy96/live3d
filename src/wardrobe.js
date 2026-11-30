@@ -1167,6 +1167,20 @@ export function createWardrobe({ viewer }) {
       const s = slots[i];
       return !!s && s.mat.map === s.tex && !!s.tex;
     },
+    /** Paint an arbitrary image (fetchable URL) onto slot i's texture — used
+     *  by e2e and by the cross-model outfit transfer experiments. */
+    async testImportTexture(i, url) {
+      const s = slots[i];
+      if (!s) return 'no slot';
+      const r = await fetch(url);
+      if (!r.ok) return `fetch ${r.status}`;
+      const bmp = await createImageBitmap(await r.blob());
+      s.ctx.clearRect(0, 0, s.w, s.h);
+      s.ctx.drawImage(bmp, 0, 0, s.w, s.h);
+      applyTex(s);
+      schedulePreview();
+      return true;
+    },
     testSave: saveOutfit,
     testWear: wear,
     testUnwear: unwear,
