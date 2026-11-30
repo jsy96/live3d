@@ -301,6 +301,7 @@ export function createWardrobe({ viewer }) {
   // --- model state ---------------------------------------------------------
   let slots = []; // paintable material slots (see collectSlots)
   let meshes = []; // raycast targets of the current model
+  let clothMeshes = []; // meshes carrying garment materials (replay raycasts)
   let modelBase = null;
   // The part being edited RIGHT NOW (single select): the 2D board shows its
   // texture and both board strokes and on-model strokes only paint it.
@@ -338,6 +339,12 @@ export function createWardrobe({ viewer }) {
     meshes = meshList;
     // cloth-like slots first, then everything else, guarded parts last
     slots = [...found.values()].sort((a, b) => Number(b.cloth) - Number(a.cloth));
+    // replay raycasts only ever target garment surfaces — skip the face/hair/
+    // body triangles entirely (roughly halves the raycast cost).
+    clothMeshes = meshList.filter((m) => {
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      return mats.some((mat) => slots.some((s) => s.mat === mat && s.cloth));
+    });
   }
 
   function makeSlot(mat) {
@@ -534,11 +541,13 @@ export function createWardrobe({ viewer }) {
       const uvA = geo?.attributes?.uv;
       const posA = geo?.attributes?.position;
       if (!uvA || !posA) continue;
-      // triangle index ranges belonging to this slot's material
+      // triangle index ranges belonging to this slot's material (EVERY
+      // texture spans the full 0-1 UV space — without this filter the lookup
+      // happily resolves a board point onto the FACE mesh's same-UV triangle)
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       const ranges = [];
       if (mats.length <= 1) {
-        ranges.push([0, geo.index ? geo.index.count : posA.count]);
+        if (mats[0] === slot.mat) ranges.push([0, geo.index ? geo.index.count : posA.count]);
       } else {
         for (const g of geo.groups ?? []) {
           if (mats[g.materialIndex] === slot.mat) ranges.push([g.start, g.count]);
@@ -579,9 +588,13 @@ export function createWardrobe({ viewer }) {
               if (w4[k] <= 0) continue;
               const bone = mesh.skeleton.bones[b4[k]];
               if (!bone) continue;
+              // full three.js skinning: bindMatrixInverse * Σ w * (boneWorld *
+              // boneInverse) * bindMatrix * pos
               _skinM.copy(bone.matrixWorld).multiply(mesh.skeleton.boneInverses[b4[k]]);
               if (mesh.bindMatrix) _skinM.multiply(mesh.bindMatrix);
-              world.addScaledVector(_skinV.clone().applyMatrix4(_skinM), w4[k]);
+              const v = _skinV.clone().applyMatrix4(_skinM);
+              if (mesh.bindMatrixInverse) v.applyMatrix4(mesh.bindMatrixInverse);
+              world.addScaledVector(v, w4[k]);
             }
           } else {
             world = _skinV.clone().applyMatrix4(mesh.matrixWorld);
@@ -867,11 +880,29 @@ export function createWardrobe({ viewer }) {
   }
 
   function canvasToBlob(c) {
-    // WebP (with alpha) when the encoder supports it — far smaller in IDB
+    // WebP (with alpha) when the encoder supports it — far smaller in IDB.
+    // Encoding 2048² textures ON THE MAIN THREAD froze the whole pet for
+    // seconds (the "slow outfit load"); OffscreenCanvas.convertToBlob encodes
+    // on a background thread — the main thread only pays a quick drawImage
+    // copy. Falls back to main-thread toBlob where OffscreenCanvas is absent.
     return new Promise((resolve) => {
+      const png = () => c.toBlob((b2) => resolve(b2), 'image/png');
+      if (typeof OffscreenCanvas !== 'undefined') {
+        try {
+          const off = new OffscreenCanvas(c.width, c.height);
+          off.getContext('2d').drawImage(c, 0, 0);
+          off
+            .convertToBlob({ type: 'image/webp', quality: 0.9 })
+            .then((b) => (b && b.type === 'image/webp' ? resolve(b) : png()))
+            .catch(() => png());
+          return;
+        } catch {
+          /* fall through to the legacy path */
+        }
+      }
       c.toBlob((b) => {
         if (b && b.type === 'image/webp') return resolve(b);
-        c.toBlob((b2) => resolve(b2), 'image/png');
+        png();
       }, 'image/webp', 0.9);
     });
   }
@@ -943,7 +974,7 @@ export function createWardrobe({ viewer }) {
           const world = off.clone().applyMatrix4(b.m).applyMatrix4(rootM);
           const origin = world.clone().addScaledVector(dir, -0.35); // start outside the body
           raycaster.set(origin, dir);
-          const h = raycaster.intersectObjects(meshes, false).find((x) => x.uv);
+          const h = raycaster.intersectObjects(clothMeshes, false).find((x) => x.uv);
           if (!h) continue;
           const slot = slotOf(h.object, h.faceIndex);
           if (!slot || !slot.cloth) continue; // never replay paint onto skin/face
@@ -982,32 +1013,40 @@ export function createWardrobe({ viewer }) {
   async function saveOutfit(name) {
     const customized = slots.filter((s) => s.mat.map === s.tex && s.tex);
     if (!customized.length) return { ok: false, error: 'no-custom' };
-    const items = [];
+    // thumbnail: tiny canvas, encodes in ~10ms — keeps the wardrobe list
+    // instant while the big textures encode in the background.
     let thumb = null;
-    for (const s of customized) {
-      const blob = await canvasToBlob(s.canvas);
-      items.push({ mat: s.name, blob });
-      if (!thumb) {
-        const t = document.createElement('canvas');
-        t.width = 72;
-        t.height = 72;
-        const tctx = t.getContext('2d');
-        const r = Math.min(s.w, s.h) / 72;
-        tctx.drawImage(s.canvas, (s.w - 72 * r) / 2, (s.h - 72 * r) / 2, 72 * r, 72 * r, 0, 0, 72, 72);
-        thumb = await canvasToBlob(t);
-      }
+    {
+      const s = customized[0];
+      const t = document.createElement('canvas');
+      t.width = 72;
+      t.height = 72;
+      const tctx = t.getContext('2d');
+      const r = Math.min(s.w, s.h) / 72;
+      tctx.drawImage(s.canvas, (s.w - 72 * r) / 2, (s.h - 72 * r) / 2, 72 * r, 72 * r, 0, 0, 72, 72);
+      thumb = await canvasToBlob(t);
     }
     const all = await listClothes();
     const exist = all.find((c) => c.model === modelBase && c.name === name);
     const id = exist?.id ?? uid();
     const recipe = opLog.length ? { ops: cloneOps(opLog) } : null;
-    // keep renders already produced on other models; refresh this one's
+    // persist meta + recipe (+ any renders from other models) right away —
+    // the outfit is wearable via recipe replay immediately; the heavy
+    // per-model texture blobs land in the background.
     const oldPiece = await tx(await db(), 'pieces', 'readonly', (s) => s.get(id));
     const renders = oldPiece?.renders ?? {};
     if (oldPiece?.items && !renders[oldPiece.model ?? exist?.model]) {
       renders[exist?.model ?? modelBase] = oldPiece.items; // migrate legacy layout
     }
-    renders[modelBase] = items.map(({ mat, blob }) => ({ mat, blob }));
+    if (recipe) {
+      delete renders[modelBase]; // superseded — re-cached in the background
+    } else {
+      // no recipe (e.g. imported texture, strokes only on blank texture
+      // areas): replay is impossible, so the render MUST be on disk before
+      // this outfit can be worn again — encode synchronously here.
+      const blobs = await Promise.all(customized.map((s) => canvasToBlob(s.canvas)));
+      renders[modelBase] = customized.map((s, i) => ({ mat: s.name, blob: blobs[i] }));
+    }
     await tx(await db(), 'pieces', 'readwrite', (store) => store.put({ id, recipe, renders }));
     await tx(await db(), 'clothes', 'readwrite', (store) =>
       store.put({
@@ -1016,11 +1055,12 @@ export function createWardrobe({ viewer }) {
         model: modelBase,
         createdAt: exist?.createdAt ?? Date.now(),
         thumb,
-        count: items.length,
+        count: customized.length,
         hasRecipe: !!recipe,
       })
     );
     setWearing(id);
+    if (recipe) cacheRenderInBackground(id, recipe);
     return { ok: true, id };
   }
 
@@ -1029,6 +1069,26 @@ export function createWardrobe({ viewer }) {
       return (await tx(await db(), 'clothes', 'readonly', (s) => s.getAll())) ?? [];
     } catch {
       return [];
+    }
+  }
+
+  /** Encode the current outfit's textures (in parallel) and persist them as
+   *  this model's render cache — after the model is already dressed, so the
+   *  user never waits on PNG/WebP encoding. */
+  async function cacheRenderInBackground(id, recipe) {
+    try {
+      const customized = slots.filter((x) => x.mat.map === x.tex && x.tex);
+      const blobs = await Promise.all(customized.map((s) => canvasToBlob(s.canvas)));
+      const fresh = customized.map((s, i) => ({ mat: s.name, blob: blobs[i] }));
+      // re-read: the piece may have been re-saved while we were encoding
+      const cur = await tx(await db(), 'pieces', 'readonly', (st) => st.get(id));
+      const renders = cur?.renders ?? {};
+      renders[modelBase] = fresh;
+      await tx(await db(), 'pieces', 'readwrite', (store) =>
+        store.put({ id, recipe: cur?.recipe ?? recipe, renders })
+      );
+    } catch (err) {
+      console.warn(`[wardrobe] background render cache failed: ${err?.message}`);
     }
   }
 
@@ -1049,27 +1109,24 @@ export function createWardrobe({ viewer }) {
       let items = renders[modelBase];
       let applied = 0;
       if (items) {
-        for (const { mat, blob } of items) {
+        // decode all textures in parallel (serial decoding summed per-image
+        // decode times; parallel takes the max instead)
+        const bmps = await Promise.all(items.map(({ blob }) => createImageBitmap(blob)));
+        items.forEach(({ mat }, i) => {
           for (const s of slots.filter((x) => x.name === mat)) {
-            const bmp = await createImageBitmap(blob);
             s.ctx.clearRect(0, 0, s.w, s.h);
-            s.ctx.drawImage(bmp, 0, 0, s.w, s.h);
+            s.ctx.drawImage(bmps[i], 0, 0, s.w, s.h);
             applyTex(s);
             applied++;
           }
-        }
+        });
       } else if (piece?.recipe) {
         // 跨模型同步衣品: no render for THIS model yet — replay the recipe
-        // against its own rig/UVs, then cache the result as its render.
+        // against its own rig/UVs. The model is dressed the moment replay
+        // finishes; encoding the textures + persisting the cache happens in
+        // the BACKGROUND (it was ~2.7s of the ~2.8s first-wear wait).
         applied = replayRecipe(piece.recipe);
-        if (applied) {
-          const fresh = [];
-          for (const s of slots.filter((x) => x.mat.map === x.tex && x.tex)) {
-            fresh.push({ mat: s.name, blob: await canvasToBlob(s.canvas) });
-          }
-          renders[modelBase] = fresh;
-          await tx(await db(), 'pieces', 'readwrite', (store) => store.put({ id, recipe: piece.recipe, renders }));
-        }
+        if (applied) cacheRenderInBackground(id, piece.recipe);
       }
       // continue editing extends the recipe that produced this outfit
       opLog = piece?.recipe ? cloneOps(piece.recipe.ops) : [];
@@ -1662,5 +1719,84 @@ export function createWardrobe({ viewer }) {
     testDelete: deleteOutfit,
     testList: listClothes,
     state,
+    /** Board-normalized [0-1] coords of slot i's first UV island triangle
+     *  centroid — e2e paints THERE so the stroke lands on real geometry. */
+    testBoardUV(i) {
+      const slot = slots[i];
+      if (!slot) return null;
+      for (const mesh of meshes) {
+        const geo = mesh.geometry;
+        const uvA = geo?.attributes?.uv;
+        if (!uvA) continue;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        const tris = [];
+        if (mats.length <= 1) {
+          if (mats[0] === slot.mat) tris.push([0, 1, 2]);
+        } else {
+          for (const g of geo.groups ?? []) {
+            if (mats[g.materialIndex] === slot.mat) {
+              for (let t = g.start; t < g.start + g.count; t += 3) {
+                tris.push([t, t + 1, t + 2]);
+              }
+              break;
+            }
+          }
+        }
+        if (!tris.length) continue;
+        const idx = geo.index;
+        const ia = idx ? idx.getX(tris[0][0]) : tris[0][0];
+        const ib = idx ? idx.getX(tris[0][1]) : tris[0][1];
+        const ic = idx ? idx.getX(tris[0][2]) : tris[0][2];
+        let u = (uvA.getX(ia) + uvA.getX(ib) + uvA.getX(ic)) / 3;
+        let v = (uvA.getY(ia) + uvA.getY(ib) + uvA.getY(ic)) / 3;
+        if (slot.uvMatrix) {
+          const p = new THREE.Vector3(u, v, 1).applyMatrix3(slot.uvMatrix);
+          u = p.x;
+          v = p.y;
+        }
+        const tx = u * slot.w;
+        const ty = v * slot.h;
+        const s = Math.min(board.width / slot.w, board.height / slot.h);
+        const dw = slot.w * s;
+        const dh = slot.h * s;
+        const ox = (board.width - dw) / 2;
+        const oy = (board.height - dh) / 2;
+        return { bx: (ox + tx * s) / board.width, by: (oy + ty * s) / board.height };
+      }
+      return null;
+    },
+    /** Replay diagnostics for e2e: where would the last stroke's first
+     *  anchor land if replayed RIGHT NOW? */
+    testDiag() {
+      const op = [...opLog].reverse().find((o) => o.kind === 'stroke');
+      if (!op?.pts?.length) return { op: null, ops: opLog.length };
+      const frame = rigCache ?? buildRigCache();
+      if (!frame) return { rig: null };
+      const boneMap = new Map(frame.bones.map((b) => [b.name, b]));
+      const pt = op.pts[0];
+      const b = boneMap.get(pt.b);
+      if (!b) return { bone: pt.b, missing: true };
+      const off = new THREE.Vector3(pt.o[0], pt.o[1], pt.o[2]);
+      const dir = off
+        .clone()
+        .normalize()
+        .applyQuaternion(new THREE.Quaternion().setFromRotationMatrix(b.m))
+        .normalize();
+      const world = off.clone().applyMatrix4(b.m).applyMatrix4(frame.root.matrixWorld);
+      const origin = world.clone().addScaledVector(dir, -0.35);
+      raycaster.set(origin, dir);
+      const hits = raycaster.intersectObjects(clothMeshes, false);
+      return {
+        ops: opLog.length,
+        pts: op.pts.length,
+        bone: pt.b,
+        off: pt.o.map((n) => +n.toFixed(3)),
+        world: world.toArray().map((n) => +n.toFixed(2)),
+        hits: hits.length,
+        firstHit: hits[0]
+          ? { d: +hits[0].distance.toFixed(2), slot: slotOf(hits[0].object, hits[0].faceIndex)?.name ?? null }
+          : null,
+      };
+    },
   };
 }

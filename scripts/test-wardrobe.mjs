@@ -194,16 +194,16 @@ try {
   await page.eval('__wd.testSetSlot(1, true)'); // board edits the current part
   const boardPaint = await page.eval(`(() => {
     __wd.openPanel();
+    const uv = __wd.testBoardUV(1); // a guaranteed on-island board position
+    if (!uv) return 'no-uv';
     const b = document.querySelector('.wd-board');
     const r = b.getBoundingClientRect();
-    const cx = r.left + r.width * 0.5;
-    const cy = r.top + r.height * 0.5;
+    const cx = r.left + r.width * uv.bx;
+    const cy = r.top + r.height * uv.by;
     b.dispatchEvent(new PointerEvent('pointerdown', { clientX: cx, clientY: cy, pointerId: 11, pointerType: 'mouse', bubbles: true, cancelable: true }));
-    b.dispatchEvent(new PointerEvent('pointermove', { clientX: cx + 30, clientY: cy + 10, pointerId: 11, bubbles: true, cancelable: true }));
+    b.dispatchEvent(new PointerEvent('pointermove', { clientX: cx + 20, clientY: cy + 8, pointerId: 11, bubbles: true, cancelable: true }));
     window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11 }));
-    const painted = __wd.testSlotPainted(1) && __wd.state().slots[1].customized;
-    __wd.closePanel();
-    return painted;
+    return __wd.testSlotPainted(1) && __wd.state().slots[1].customized;
   })()`);
   check('2D board stroke paints the texture (model follows live)', boardPaint === true, `boardPaint=${boardPaint}`);
   const boardOps = (await page.eval('__wd.state()'))?.ops;
