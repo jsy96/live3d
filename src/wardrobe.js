@@ -71,8 +71,29 @@ function tx(db, store, mode, fn) {
 // material name heuristics: what counts as "clothes" (pre-checked) vs parts
 // you usually do NOT want to paint over (face / eyes / hair / skin).
 // ---------------------------------------------------------------------------
-// MToon outline passes render the silhouette only — no map, nothing to paint.
+// MToon outline passes the silhouette only — no map, nothing to paint.
 const OUTLINE_RE = /\(\s*outline\s*\)|[-_]outline$|^outline\b/i;
+
+// Cross-model part typing: recipes speak part TYPES, not raw material names,
+// so "fill the tops" maps onto whatever the target model calls its tops.
+const PART_TYPES = [
+  [/tops?\b|top_|shirt|jacket|coat|blouse|上衣/i, 'tops'],
+  [/bottoms?\b|bottom_|pants|skirt|trousers|裙|裤/i, 'bottoms'],
+  [/shoes?\b|shoe_|boot|sock|鞋|靴|袜/i, 'shoes'],
+];
+function partTypeOf(name) {
+  for (const [re, t] of PART_TYPES) if (re.test(name)) return t;
+  return 'cloth';
+}
+
+// Bones strokes anchor to (VRM normalized rig — same names on every VRM).
+const ANCHOR_BONES = [
+  'hips', 'spine', 'chest', 'upperChest', 'neck', 'head',
+  'leftShoulder', 'rightShoulder', 'leftUpperArm', 'rightUpperArm',
+  'leftLowerArm', 'rightLowerArm', 'leftHand', 'rightHand',
+  'leftUpperLeg', 'rightUpperLeg', 'leftLowerLeg', 'rightLowerLeg',
+  'leftFoot', 'rightFoot',
+];
 
 const GUARD_PATTERNS = [
   [/face|facial|eye|eyes|mouth|tongue|brow|lash|iris|顔|脸|眼|目|口|唇|眉/i, null],
@@ -390,11 +411,19 @@ export function createWardrobe({ viewer }) {
   const undoStack = [];
   const redoStack = [];
 
-  function undoPush(patches) {
+  // --- recipe log (跨模型同步衣品) -----------------------------------------
+  // Every paint action this editing session is also recorded as a
+  // model-independent "recipe op" (part types for fills, bone-anchored 3D
+  // points for strokes). Saving an outfit snapshots this log; wearing it on
+  // a DIFFERENT model replays it against that model's own rig + UVs.
+  let opLog = [];
+
+  function undoPush(patches, op) {
     if (!patches.length) return;
-    undoStack.push({ patches });
+    undoStack.push({ patches, op });
     if (undoStack.length > UNDO_LIMIT) undoStack.shift();
     redoStack.length = 0;
+    if (op) opLog.push(op);
     refreshUndoButtons();
   }
 
@@ -412,7 +441,8 @@ export function createWardrobe({ viewer }) {
       blit(slot, before);
       return { slot, before: after };
     });
-    redoStack.push({ patches: back });
+    redoStack.push({ patches: back, op: entry.op });
+    if (entry.op) opLog.pop(); // recipe rewinds with the canvas
     refreshUndoButtons();
     schedulePreview();
   }
@@ -425,14 +455,64 @@ export function createWardrobe({ viewer }) {
       blit(slot, before);
       return { slot, before: after };
     });
-    undoStack.push({ patches: back });
+    undoStack.push({ patches: back, op: entry.op });
+    if (entry.op) opLog.push(entry.op);
     refreshUndoButtons();
     schedulePreview();
+  }
+
+  // --- rig-space anchoring (for cross-model stroke replay) -----------------
+  // The VRM normalized rig is standardized across models (names, T-pose,
+  // facing), so expressing a stroke point as "offset from bone X in rig
+  // space" survives a model switch: replay re-projects it onto the target
+  // model's surface with a raycast. The rig root's world transform cancels
+  // out rotateVRM0 / turntable / window placement.
+  let rigCache = null; // rebuilt when a stroke starts
+  function buildRigCache() {
+    rigCache = null;
+    const vrm = viewer.vrm;
+    if (!vrm?.humanoid?.getNormalizedBoneNode) return null;
+    // VRM1 exposes normalizedHumanBones.root; VRM 0.x does not — the hips'
+    // parent IS the normalized rig root there (same standardized space).
+    const hips = vrm.humanoid.getNormalizedBoneNode('hips');
+    const root = vrm.humanoid.normalizedHumanBones?.root ?? hips?.parent;
+    if (!root) return null;
+    root.updateWorldMatrix(true, true);
+    const rigInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    const bones = [];
+    for (const name of ANCHOR_BONES) {
+      const b = vrm.humanoid.getNormalizedBoneNode(name);
+      if (!b) continue;
+      const m = new THREE.Matrix4().copy(b.matrixWorld).multiply(rigInv);
+      bones.push({ name, m, inv: m.clone().invert(), pos: new THREE.Vector3().setFromMatrixPosition(m) });
+    }
+    if (!bones.length) return null;
+    rigCache = { root, rigInv, bones };
+    return rigCache;
+  }
+
+  /** world point -> {b: boneName, o: [x,y,z] offset in that bone's rig space} */
+  function anchorPoint(worldPoint) {
+    if (!rigCache && !buildRigCache()) return null;
+    const pRig = worldPoint.clone().applyMatrix4(rigCache.rigInv);
+    let best = null;
+    let bd = Infinity;
+    for (const b of rigCache.bones) {
+      const d = b.pos.distanceToSquared(pRig);
+      if (d < bd) {
+        bd = d;
+        best = b;
+      }
+    }
+    if (!best) return null;
+    const off = pRig.applyMatrix4(best.inv);
+    return { b: best.name, o: [off.x, off.y, off.z] };
   }
 
   // --- painting ------------------------------------------------------------
   let strokeTouched = null; // Map<slot, backupCanvas> while a stroke is live
   let lastPt = null; // last painted texture point {slot, x, y}
+  let strokePts = []; // bone-anchored recipe points of the live stroke
 
   function touchSlot(slot) {
     if (!strokeTouched) return;
@@ -526,7 +606,13 @@ export function createWardrobe({ viewer }) {
       ctx.restore();
       applyTex(slot);
     }
-    undoPush(patches);
+    undoPush(patches, {
+      kind: 'fill',
+      parts: [...new Set(targets.map((s) => partTypeOf(s.name)))],
+      color: brush.color,
+      pattern,
+      fx: textureFx,
+    });
     schedulePreview();
   }
 
@@ -537,7 +623,7 @@ export function createWardrobe({ viewer }) {
     for (const slot of targets) {
       blit(slot, slot.base);
     }
-    undoPush(patches);
+    undoPush(patches, { kind: 'reset' });
     schedulePreview();
   }
 
@@ -558,7 +644,7 @@ export function createWardrobe({ viewer }) {
     return slots.find((s) => s.mat === mat) ?? null;
   }
 
-  /** NDC raycast; returns {slot, x, y} in texture pixels, or null. */
+  /** NDC raycast; returns {slot, x, y, point} (texture px + world point). */
   function pick(nx, ny) {
     ndc.set(nx, ny);
     raycaster.setFromCamera(ndc, viewer.camera);
@@ -569,11 +655,10 @@ export function createWardrobe({ viewer }) {
       if (!slot) continue;
       const u = h.uv.x;
       const v = h.uv.y;
-      if (slot.uvMatrix) {
-        const p = new THREE.Vector2(u, v).applyMatrix3(slot.uvMatrix);
-        return { slot, x: p.x * slot.w, y: p.y * slot.h };
-      }
-      return { slot, x: u * slot.w, y: v * slot.h };
+      const base = slot.uvMatrix
+        ? new THREE.Vector2(u, v).applyMatrix3(slot.uvMatrix)
+        : { x: u, y: v };
+      return { slot, x: base.x * slot.w, y: base.y * slot.h, point: h.point };
     }
     return null;
   }
@@ -588,6 +673,11 @@ export function createWardrobe({ viewer }) {
     }
     if (!hit.slot.enabled) return { hit: true, index, slot: hit.slot.name, painted: false };
     touchSlot(hit.slot);
+    // record the recipe point (bone-anchored, model-independent)
+    if (hit.point) {
+      const a = anchorPoint(hit.point);
+      if (a) strokePts.push(a);
+    }
     const cur = { slot: hit.slot, x: hit.x, y: hit.y };
     const connect =
       lastPt &&
@@ -612,6 +702,8 @@ export function createWardrobe({ viewer }) {
     const ny = -(e.clientY / (c.clientHeight || 1)) * 2 + 1;
     strokeTouched = new Map();
     lastPt = null;
+    strokePts = [];
+    buildRigCache(); // anchor points resolve against this frame's pose
     const res = paintAt(nx, ny);
     if (res?.hit) {
       try {
@@ -649,9 +741,21 @@ export function createWardrobe({ viewer }) {
   function endStroke() {
     if (!strokeTouched) return;
     const patches = [...strokeTouched].map(([slot, before]) => ({ slot, before }));
+    const hadPts = strokePts.length > 0;
+    const op = {
+      kind: 'stroke',
+      tool: tool === 'eraser' ? 'eraser' : 'brush',
+      color: brush.color,
+      pattern,
+      fx: textureFx,
+      alpha: brush.opacity,
+      size: brush.size,
+      pts: strokePts,
+    };
     strokeTouched = null;
     lastPt = null;
-    undoPush(patches);
+    strokePts = [];
+    undoPush(patches, hadPts ? op : undefined);
   }
 
   const canvas = viewer.canvas;
@@ -686,6 +790,109 @@ export function createWardrobe({ viewer }) {
     });
   }
 
+  // Recipe ops are plain data (safe to structured-clone into IDB and across
+  // saves); JSON clone is the fallback for older WebKits.
+  function cloneOps(ops) {
+    try {
+      return structuredClone(ops);
+    } catch {
+      return JSON.parse(JSON.stringify(ops));
+    }
+  }
+
+  /**
+   * Replay a recipe onto the CURRENT model's own rig + UVs (跨模型同步衣品).
+   * Fills map by part type; strokes re-project bone-anchored points onto the
+   * target surface with raycasts, so the pattern lands wherever that model
+   * keeps its clothes. Paints straight onto the slots (no undo entries).
+   * @returns {number} how many paint applications landed
+   */
+  function replayRecipe(recipe) {
+    const frame = buildRigCache();
+    if (!frame || !recipe?.ops?.length) return 0;
+    const boneMap = new Map(frame.bones.map((b) => [b.name, b]));
+    const rootM = frame.root.matrixWorld;
+    const saved = { tool, pattern, fx: textureFx, color: brush.color, size: brush.size, alpha: brush.opacity };
+    let applied = 0;
+    for (const op of recipe.ops) {
+      if (op.kind === 'fill') {
+        const targets = slots.filter((s) => s.cloth && (op.parts ?? []).includes(partTypeOf(s.name)));
+        if (!targets.length) continue;
+        brush.color = op.color ?? saved.color;
+        pattern = op.pattern ?? 'none';
+        textureFx = op.fx ?? 'none';
+        for (const slot of targets) {
+          const ctx = slot.ctx;
+          ctx.save();
+          ctx.globalCompositeOperation = 'source-atop';
+          ctx.fillStyle = fillStyleFor(ctx);
+          ctx.fillRect(0, 0, slot.w, slot.h);
+          if (textureFx !== 'none') {
+            ctx.globalAlpha = 0.4;
+            ctx.fillStyle = ctx.createPattern(makeTextureTile(textureFx), 'repeat');
+            ctx.fillRect(0, 0, slot.w, slot.h);
+          }
+          ctx.restore();
+          applyTex(slot);
+          applied++;
+        }
+      } else if (op.kind === 'stroke') {
+        tool = op.tool === 'eraser' ? 'eraser' : 'brush';
+        brush.color = op.color ?? saved.color;
+        brush.size = op.size ?? saved.size;
+        brush.opacity = op.alpha ?? 1;
+        pattern = op.pattern ?? 'none';
+        textureFx = op.fx ?? 'none';
+        lastPt = null;
+        for (const pt of op.pts ?? []) {
+          const b = boneMap.get(pt.b);
+          if (!b) continue;
+          const off = new THREE.Vector3(pt.o[0], pt.o[1], pt.o[2]);
+          // outward direction = bone -> point, rotated into the target pose
+          const dir = off
+            .clone()
+            .normalize()
+            .applyQuaternion(new THREE.Quaternion().setFromRotationMatrix(b.m))
+            .normalize();
+          const world = off.clone().applyMatrix4(b.m).applyMatrix4(rootM);
+          const origin = world.clone().addScaledVector(dir, -0.35); // start outside the body
+          raycaster.set(origin, dir);
+          const h = raycaster.intersectObjects(meshes, false).find((x) => x.uv);
+          if (!h) continue;
+          const slot = slotOf(h.object, h.faceIndex);
+          if (!slot || !slot.cloth) continue; // never replay paint onto skin/face
+          const base = slot.uvMatrix
+            ? new THREE.Vector2(h.uv.x, h.uv.y).applyMatrix3(slot.uvMatrix)
+            : { x: h.uv.x, y: h.uv.y };
+          const cur = { slot, x: base.x * slot.w, y: base.y * slot.h };
+          const connect =
+            lastPt &&
+            lastPt.slot === slot &&
+            Math.hypot(cur.x - lastPt.x, cur.y - lastPt.y) < Math.hypot(slot.w, slot.h) * HOP_LIMIT_FRAC;
+          if (tool === 'eraser') eraserLine(slot, connect ? lastPt : null, cur);
+          else paintLine(slot, connect ? lastPt : null, cur);
+          lastPt = cur;
+          applied++;
+        }
+        lastPt = null;
+      } else if (op.kind === 'reset') {
+        for (const s of slots.filter((x) => x.cloth)) blit(s, s.base);
+        applied++;
+      }
+    }
+    // put the user's in-panel brush selection back
+    tool = saved.tool;
+    pattern = saved.pattern;
+    textureFx = saved.fx;
+    brush.color = saved.color;
+    brush.size = saved.size;
+    brush.opacity = saved.alpha;
+    for (const [t, btn] of Object.entries(toolBtns)) btn.classList.toggle('cur', t === tool);
+    for (const [k, btn] of Object.entries(patBtns)) btn.classList.toggle('cur', k === pattern);
+    for (const [k, btn] of Object.entries(texBtns)) btn.classList.toggle('cur', k === textureFx);
+    return applied;
+  }
+
   async function saveOutfit(name) {
     const customized = slots.filter((s) => s.mat.map === s.tex && s.tex);
     if (!customized.length) return { ok: false, error: 'no-custom' };
@@ -707,11 +914,25 @@ export function createWardrobe({ viewer }) {
     const all = await listClothes();
     const exist = all.find((c) => c.model === modelBase && c.name === name);
     const id = exist?.id ?? uid();
-    await tx(await db(), 'pieces', 'readwrite', (store) =>
-      store.put({ id, items: items.map(({ mat, blob }) => ({ mat, blob })) })
-    );
+    const recipe = opLog.length ? { ops: cloneOps(opLog) } : null;
+    // keep renders already produced on other models; refresh this one's
+    const oldPiece = await tx(await db(), 'pieces', 'readonly', (s) => s.get(id));
+    const renders = oldPiece?.renders ?? {};
+    if (oldPiece?.items && !renders[oldPiece.model ?? exist?.model]) {
+      renders[exist?.model ?? modelBase] = oldPiece.items; // migrate legacy layout
+    }
+    renders[modelBase] = items.map(({ mat, blob }) => ({ mat, blob }));
+    await tx(await db(), 'pieces', 'readwrite', (store) => store.put({ id, recipe, renders }));
     await tx(await db(), 'clothes', 'readwrite', (store) =>
-      store.put({ id, name, model: modelBase, createdAt: exist?.createdAt ?? Date.now(), thumb, count: items.length })
+      store.put({
+        id,
+        name,
+        model: modelBase,
+        createdAt: exist?.createdAt ?? Date.now(),
+        thumb,
+        count: items.length,
+        hasRecipe: !!recipe,
+      })
     );
     setWearing(id);
     return { ok: true, id };
@@ -727,23 +948,45 @@ export function createWardrobe({ viewer }) {
 
   async function wear(id) {
     try {
+      const rec = await tx(await db(), 'clothes', 'readonly', (s) => s.get(id));
       const piece = await tx(await db(), 'pieces', 'readonly', (s) => s.get(id));
-      if (!piece) return false;
+      if (!rec) return false;
       // reset every slot first so a partial outfit doesn't stack on an old one
       for (const s of slots) {
         blit(s, s.base);
         restoreSlot(s);
       }
+      undoStack.length = 0;
+      redoStack.length = 0;
+      const renders = piece?.renders ?? {};
+      if (piece?.items && !renders[rec.model]) renders[rec.model] = piece.items; // legacy
+      let items = renders[modelBase];
       let applied = 0;
-      for (const { mat, blob } of piece.items ?? []) {
-        for (const s of slots.filter((x) => x.name === mat)) {
-          const bmp = await createImageBitmap(blob);
-          s.ctx.clearRect(0, 0, s.w, s.h);
-          s.ctx.drawImage(bmp, 0, 0, s.w, s.h);
-          applyTex(s);
-          applied++;
+      if (items) {
+        for (const { mat, blob } of items) {
+          for (const s of slots.filter((x) => x.name === mat)) {
+            const bmp = await createImageBitmap(blob);
+            s.ctx.clearRect(0, 0, s.w, s.h);
+            s.ctx.drawImage(bmp, 0, 0, s.w, s.h);
+            applyTex(s);
+            applied++;
+          }
+        }
+      } else if (piece?.recipe) {
+        // 跨模型同步衣品: no render for THIS model yet — replay the recipe
+        // against its own rig/UVs, then cache the result as its render.
+        applied = replayRecipe(piece.recipe);
+        if (applied) {
+          const fresh = [];
+          for (const s of slots.filter((x) => x.mat.map === x.tex && x.tex)) {
+            fresh.push({ mat: s.name, blob: await canvasToBlob(s.canvas) });
+          }
+          renders[modelBase] = fresh;
+          await tx(await db(), 'pieces', 'readwrite', (store) => store.put({ id, recipe: piece.recipe, renders }));
         }
       }
+      // continue editing extends the recipe that produced this outfit
+      opLog = piece?.recipe ? cloneOps(piece.recipe.ops) : [];
       setWearing(applied ? id : null);
       return applied > 0;
     } catch (err) {
@@ -757,6 +1000,9 @@ export function createWardrobe({ viewer }) {
       blit(s, s.base);
       restoreSlot(s);
     }
+    opLog = [];
+    undoStack.length = 0;
+    redoStack.length = 0;
     setWearing(null);
   }
 
@@ -1016,7 +1262,7 @@ export function createWardrobe({ viewer }) {
       else thumb.style.background = '#2c3e50';
       const info = el('div', 'wd-card-info');
       info.append(el('div', 'wd-card-name', c.name));
-      info.append(el('div', 'wd-card-sub', `${c.count} 个部位`));
+      info.append(el('div', 'wd-card-sub', c.hasRecipe ? `${c.count} 个部位 · 可跨模型` : `${c.count} 个部位`));
       const ops = el('div', 'wd-card-ops');
       const wearB = el('button', 'wd-mini', wearing === c.id ? '脱下' : '穿上');
       wearB.addEventListener('click', async () => {
@@ -1047,8 +1293,48 @@ export function createWardrobe({ viewer }) {
       card.append(thumb, info, ops);
       listBox.append(card);
     }
-    if (other.length) {
-      listBox.append(el('div', 'wd-dim', `（还有 ${other.length} 件属于其他模型，换回那个模型可见）`));
+    // Other models' outfits — with a recipe they can be re-tailored onto THIS
+    // model (跨模型同步衣品); without one they only fit their own model.
+    const wearable = other.filter((c) => c.hasRecipe);
+    if (wearable.length) {
+      listBox.append(el('div', 'wd-dim', '其他模型的衣服（点 🎁 按这个模型的身材重做同款）'));
+      for (const c of [...wearable].sort((a, b) => b.createdAt - a.createdAt)) {
+        const card = el('div', 'wd-card');
+        const thumb = el('img', 'wd-thumb');
+        if (c.thumb) thumb.src = URL.createObjectURL(c.thumb);
+        const info = el('div', 'wd-card-info');
+        info.append(el('div', 'wd-card-name', `🎁 ${c.name}`));
+        info.append(el('div', 'wd-card-sub', `来自 ${c.model ?? '另一模型'}`));
+        const ops = el('div', 'wd-card-ops');
+        const adaptB = el('button', 'wd-mini', '转穿');
+        adaptB.title = '在本模型上重放配方，生成同款并穿上';
+        adaptB.addEventListener('click', async () => {
+          adaptB.disabled = true;
+          adaptB.textContent = '适配中…';
+          const ok = await wear(c.id);
+          if (!ok) {
+            adaptB.textContent = '本模型无对应部位';
+            setTimeout(() => refreshList(), 1200);
+            return;
+          }
+          refreshList();
+          refreshChips();
+          schedulePreview();
+        });
+        const delB = el('button', 'wd-mini danger', '删');
+        delB.addEventListener('click', async () => {
+          if (!confirm(`删除衣服「${c.name}」？`)) return;
+          await deleteOutfit(c.id);
+          refreshList();
+        });
+        ops.append(adaptB, delB);
+        card.append(thumb, info, ops);
+        listBox.append(card);
+      }
+    }
+    const legacy = other.length - wearable.length;
+    if (legacy > 0) {
+      listBox.append(el('div', 'wd-dim', `（还有 ${legacy} 件旧版成衣无配方，仅原模型可穿）`));
     }
   }
 
@@ -1096,6 +1382,7 @@ export function createWardrobe({ viewer }) {
     modelBase = base ?? null;
     undoStack.length = 0;
     redoStack.length = 0;
+    opLog = []; // recipe edits are model-specific sessions
     if (!vrm) {
       fab.classList.add('hidden');
       return;
@@ -1107,13 +1394,14 @@ export function createWardrobe({ viewer }) {
       refreshList();
       schedulePreview();
     }
-    // re-wear what this model was last dressed in
+    // re-wear what was last dressed in — recipe outfits follow across models
+    // (wear() replays them onto THIS model); plain ones only fit their own.
     const wearing = getWearing();
     if (wearing) {
       const clothes = await listClothes();
-      const rec = clothes.find((c) => c.id === wearing && c.model === modelBase);
+      const rec = clothes.find((c) => c.id === wearing);
       if (rec) wear(wearing);
-      else if (!clothes.some((c) => c.id === wearing)) setWearing(null); // stale
+      else setWearing(null); // stale
     }
   }
 
@@ -1135,6 +1423,7 @@ export function createWardrobe({ viewer }) {
         customized: s.mat.map === s.tex && !!s.tex,
       })),
       undo: undoStack.length,
+      ops: opLog.length,
     };
   }
 
@@ -1150,6 +1439,9 @@ export function createWardrobe({ viewer }) {
     closePanel: () => togglePanel(false),
     testPaintAt(nx, ny) {
       strokeTouched = new Map();
+      lastPt = null;
+      strokePts = [];
+      buildRigCache();
       const res = paintAt(nx, ny);
       endStroke();
       return res;

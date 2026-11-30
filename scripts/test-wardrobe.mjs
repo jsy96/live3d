@@ -205,6 +205,59 @@ try {
   await page.eval(`__wd.testDelete('${saved}')`);
   const listed2 = await page.eval('__wd.testList().then(l => l.length)');
   check('test outfit cleaned up', listed2 === Math.max(0, listed - 1), `count=${listed2}`);
+
+  // --- cross-model recipe replay (跨模型同步衣品) -----------------------------
+  // Paint a fresh outfit (fill + stroke recorded as recipe ops), save it,
+  // then switch the SAME instance to model B via a second-instance CLI and
+  // verify the recipe re-tailors itself onto B's own UVs.
+  await page.eval(`(async () => {
+    __wd.testUnwear();
+    // a fill op: blue dots on every enabled garment part
+    __wd.testSetSlot(1, true);
+    document.querySelectorAll('.wd-swatch')[5].click();
+    document.querySelectorAll('.wd-pat')[2].click();
+    [...document.querySelectorAll('.wd-tool')].find(b => b.textContent.includes('填充')).click();
+    __wd.testPaintAt(0, -0.35);
+    // a stroke op: back to brush, paint one dab on the torso
+    [...document.querySelectorAll('.wd-tool')].find(b => b.textContent.includes('画笔')).click();
+    document.querySelectorAll('.wd-swatch')[0].click();
+    return true;
+  })()`);
+  const stroked = await page.eval('__wd.testPaintAt(0, 0.1)');
+  check('pre-recipe stroke painted', stroked?.painted === true, JSON.stringify(stroked));
+  const opsCount = (await page.eval('__wd.state()'))?.ops;
+  check('recipe ops recorded (fill + stroke)', opsCount >= 2, `ops=${opsCount}`);
+  const savedR = await page.eval(`__wd.testSave('e2e-配方衣').then(r => r.ok ? r.id : 'FAIL:' + r.error)`);
+  check('recipe outfit saved', typeof savedR === 'string' && !savedR.startsWith('FAIL:'), String(savedR));
+
+  // second instance CLI-switches the running app to model B (same userData)
+  const sw = spawn('npx', ['electron', '.', '--model', 'avatarsample_b.vrm'], {
+    cwd: ROOT,
+    shell: true,
+    stdio: 'ignore',
+    env: { ...process.env, LIVE3D_USER_DATA_DIR: userDataDir },
+  });
+  let bState = null;
+  for (let i = 0; i < 40; i++) {
+    await sleep(700);
+    try {
+      bState = await page.eval('window.__wd ? __wd.state() : null');
+    } catch {
+      /* page may be reloading the model */
+    }
+    // ready when B is in AND the auto re-wear finished replaying the recipe
+    if (bState?.model === 'avatarsample_b.vrm' && bState?.slots?.length && bState?.ops >= 2) break;
+  }
+  check('switched to model B', bState?.model === 'avatarsample_b.vrm', `model=${bState?.model}`);
+  const bCloth = bState?.slots?.filter((s) => s.cloth && s.customized).length ?? 0;
+  check('recipe auto re-tailored onto B (cloth slots customized)', bCloth > 0, `customized=${bCloth}`);
+  const bWearing = bState?.wearing;
+  check('B is wearing the recipe outfit', bWearing === savedR, `wearing=${bWearing}`);
+  const bOps = bState?.ops;
+  check('recipe loaded for continued editing on B', bOps >= 2, `ops=${bOps}`);
+
+  // cleanup recipe outfit too
+  await page.eval(`__wd.testDelete('${savedR}')`);
 } catch (err) {
   console.error(`\n[wardrobe-e2e] FATAL: ${err.message}`);
   results.push({ name: 'fatal', ok: false, extra: err.message });
